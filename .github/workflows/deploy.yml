@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  issues: read
 
 concurrency:
   group: github-pages
@@ -89,6 +90,11 @@ jobs:
           ref: main
           token: ${{ steps.bank-token.outputs.token }}
           path: problem-bank
+      - name: Fetch authenticated review snapshot
+        working-directory: site-src
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node issue-snapshot.mjs "$RUNNER_TEMP/astra-issues.json"
       - name: Build encrypted data
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
@@ -102,6 +108,7 @@ jobs:
           fi
           test ! -e site-src/dist/data
           python -m builder.build --bank problem-bank --site site-src/dist \
+            --issue-snapshot "$RUNNER_TEMP/astra-issues.json" \
             --state problem-bank/.training-state/state.enc "${args[@]}"
           test -f site-src/dist/index.html
           test ! -e site-src/dist/data/index.json

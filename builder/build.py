@@ -262,6 +262,7 @@ def main() -> int:
                         help="Optional Pages publish repository directory; populated only after a successful encrypted build")
     parser.add_argument("--secrets", type=Path, default=Path("secrets.json"))
     parser.add_argument("--public-tags", action="store_true", help="Publish tags to Guest metadata (not recommended by default)")
+    parser.add_argument("--issue-snapshot", type=Path, help="Temporary authenticated Issues snapshot; encrypted in Admin manifest")
     args = parser.parse_args()
     try:
         build(args)
@@ -567,8 +568,19 @@ def build(args: argparse.Namespace) -> None:
         (data_dir / "index.json").unlink(missing_ok=True)
         (data_dir / "scores.json").unlink(missing_ok=True)
     admin_manifest = {"version": 1, "problems": admin_problem_meta, "contests": contest_admin_meta,
-                      "methods_key": state.setdefault("methods_key", b64(os.urandom(32))),
-                      "tag_list": sorted({tag for p in problems.values() for tag in p["tags"]})}
+                       "methods_key": state.setdefault("methods_key", b64(os.urandom(32))),
+                       "tag_list": sorted({tag for p in problems.values() for tag in p["tags"]})}
+    snapshot_path = getattr(args, "issue_snapshot", None)
+    if snapshot_path:
+        try:
+            snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+            if not isinstance(snapshot.get("fetched_at"), str) or not isinstance(snapshot.get("issues"), list):
+                raise ValueError("Invalid snapshot shape")
+            if len(snapshot["issues"]) > 10000 or snapshot_path.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError("Snapshot too large")
+            admin_manifest["issue_snapshot"] = snapshot
+        except (OSError, ValueError, TypeError) as exc:
+            fail(f"Invalid issue snapshot: {exc}")
     admin_digest = sha(dump_json(admin_manifest))
     old = state.get("manifests", {}).get("admin", {})
     pw_hash = hashlib.sha256(b"admin-password-fingerprint:v1\0" + admin_password.encode("utf-8")).hexdigest()

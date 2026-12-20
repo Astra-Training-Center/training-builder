@@ -32,11 +32,11 @@ export function averages(posts) {
   return `难度 ${mean('difficulty')} · 质量 ${mean('quality')} · ${posts.length} 人`
 }
 
-export async function fetchIssues(signal) {
+export async function fetchIssues(signal, headers = {}) {
   const items = []
   for (let page = 1; ; page++) {
     const response = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=100&page=${page}`, {
-      referrerPolicy: 'no-referrer', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
+      headers, referrerPolicy: 'no-referrer', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
     })
     if (!response.ok) throw new Error(`GitHub ${response.status}`)
     items.push(...await response.json())

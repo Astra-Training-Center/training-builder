@@ -28,15 +28,30 @@ const methods = ref(null)
 const posts = ref(null)
 const reviewBusy = ref(false)
 const reviewError = ref(false)
+const snapshotAt = ref('')
 const lifetime = new AbortController()
+async function useSnapshot() {
+  const snapshot = admin.issue_snapshot
+  if (!snapshot || !Array.isArray(snapshot.issues)) return
+  try {
+    posts.value = await collectReviews(admin.methods_key, snapshot.issues, index.problems)
+    methods.value = snapshot.issues.filter(item => item.title === methodTitle)
+    snapshotAt.value = snapshot.fetched_at
+  } catch { /* An invalid snapshot must not block a live request. */ }
+}
+const initialSnapshot = useSnapshot()
 async function refreshReviews() {
   if (reviewBusy.value) return
   reviewBusy.value = true
   reviewError.value = false
   try {
+    await initialSnapshot
     const items = await fetchIssues(lifetime.signal)
+    if (lifetime.signal.aborted) return
     posts.value = await collectReviews(admin.methods_key, items, index.problems)
+    if (lifetime.signal.aborted) return
     methods.value = items.filter(item => item.title === methodTitle)
+    snapshotAt.value = ''
   }
   catch {
     reviewError.value = true
@@ -298,13 +313,14 @@ if (page.value === 'admin') navigate()
         </section>
       </template>
       <template v-else-if="page === 'methods' && (!id || problem)">
-        <Methods :key="'methods-' + id"
-          :problems="index.problems" :problem="problem" :items="methods" :secret="admin.methods_key"
-          :busy="reviewBusy" :error="reviewError" @refresh="refreshReviews"/>
+      <Methods :key="'methods-' + id"
+        :problems="index.problems" :problem="problem" :items="methods" :secret="admin.methods_key"
+          :busy="reviewBusy" :error="reviewError" :snapshot-at="snapshotAt" @refresh="refreshReviews"/>
       </template>
       <Reviews v-else-if="page === 'reviews' && (!id || problem)" :key="id || 'all'"
         :problems="index.problems" :problem="problem" :posts="posts"
-        :busy="reviewBusy" :error="reviewError" :secret="admin.methods_key" @refresh="refreshReviews"/>
+        :busy="reviewBusy" :error="reviewError" :snapshot-at="snapshotAt"
+        :secret="admin.methods_key" @refresh="refreshReviews"/>
       <template v-else-if="page === 'problem' && problem">
         <a class="crumb" href="#/problems">题库 <Icon name="right" :size="14"/> #{{ id }}</a>
         <div class="title">

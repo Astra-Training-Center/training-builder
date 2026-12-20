@@ -274,6 +274,13 @@ class BuilderTests(unittest.TestCase):
             original_statement = statement_path.read_text(encoding="utf-8")
             statement_path.write_text(original_statement + "\n\nchanged later\n", encoding="utf-8")
             args.site = self.root / "clean-runner"
+            args.issue_snapshot = self.root / "issues.json"
+            snapshot = {"fetched_at": "2026-12-20T00:00:00Z", "issues": [
+                {"title": "Astra · 加密评价 v1", "body": "astra-review-v1:encrypted-fixture",
+                 "number": 42, "state": "open", "created_at": "2026-12-20",
+                 "user": {"id": 1, "login": "reviewer", "type": "User"}}
+            ]}
+            args.issue_snapshot.write_text(json.dumps(snapshot), encoding="utf-8")
             build(args)
             data = args.site / "data"
             self.assertFalse((data / "state.enc").exists())
@@ -287,6 +294,8 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual(json.loads((data / "admin-v2.json").read_bytes()), admin_pointer)
             admin_env = json.loads((data / admin_pointer["manifest"]).read_text(encoding="utf-8"))
             admin_manifest = json.loads(decrypt_envelope(admin_env, admin_password.encode(), password_wrapped=True))
+            self.assertEqual(admin_manifest["issue_snapshot"], snapshot)
+            self.assertFalse(any(b"encrypted-fixture" in path.read_bytes() for path in data.rglob("*") if path.is_file()))
             methods_key = admin_manifest["methods_key"]
             self.assertEqual(len(base64.b64decode(methods_key)), 32)
             self.assertNotIn(methods_key, json.dumps(contest_manifest))

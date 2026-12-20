@@ -5,7 +5,7 @@ import { issues } from './reviews.js'
 import { downloadBytes } from './resources.js'
 import Icon from './Icon.vue'
 
-const props = defineProps(['problems', 'problem', 'items', 'secret', 'busy', 'error'])
+const props = defineProps(['problems', 'problem', 'items', 'secret', 'busy', 'error', 'snapshotAt'])
 defineEmits(['refresh'])
 const login = ref('')
 const entry = reactive({
@@ -71,7 +71,8 @@ async function copy() {
     <a v-if="problem" :href="'#/problem/' + problem.id">查看题目</a>
     <span class="private"><Icon name="lock" :size="14"/> 仅管理员可读写</span>
   </div>
-  <p v-if="error" role="alert">GitHub 暂时无法读取，可能触发了访问限额。请稍后刷新。</p>
+  <p v-if="snapshotAt" role="status">实时更新不可用，显示 {{ snapshotAt.slice(0, 10) }} 构建时的记录；新发布的内容可能尚未收录。</p>
+  <p v-else-if="error" role="alert">GitHub 暂时无法读取，请稍后刷新。</p>
   <form v-if="problem" class="panel" autocomplete="off" @submit.prevent="prepare">
     <h2>写下你的思考</h2>
     <p>没做完也可以写。尽量按真实顺序记录，想不起的地方可以留空。</p>

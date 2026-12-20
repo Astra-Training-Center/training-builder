@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { issues, reviewUrl } from './reviews.js'
 import ScoreReveal from './ScoreReveal.vue'
 
-const props = defineProps(['problems', 'problem', 'posts', 'busy', 'error', 'secret'])
+const props = defineProps(['problems', 'problem', 'posts', 'busy', 'error', 'secret', 'snapshotAt'])
 defineEmits(['refresh'])
 const difficulty = ref('')
 const quality = ref('')
@@ -57,7 +57,8 @@ async function publish() {
     <a v-if="problem" :href="'#/problem/' + problem.id">查看题目</a>
     <a v-if="problem" :href="'#/methods/' + problem.id">题目做法</a>
   </div>
-  <p v-if="error" role="alert">无法获取最新评价，请稍后重试。</p>
+  <p v-if="snapshotAt" role="status">实时更新不可用，显示 {{ snapshotAt.slice(0, 10) }} 构建时的评价；新发布的内容可能尚未收录。</p>
+  <p v-else-if="error" role="alert">无法获取评价，请稍后重试。</p>
   <form v-if="problem" class="panel" autocomplete="off" @submit.prevent="publish">
     <h2>写评价</h2>
     <p>两项均为 1–10 分。每人每题只统计最新一篇有效的开放帖子。</p>
