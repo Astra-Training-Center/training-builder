@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       refresh_contest:
-        description: "Explicitly refresh one contest resource snapshot (blank keeps existing snapshots)"
+        description: "Refresh one contest snapshot (leave blank for password changes)"
         required: false
         type: string
   push:
@@ -14,15 +14,11 @@ on:
       - "site-src/**"
       - "requirements.txt"
       - ".github/workflows/deploy.yml"
-  # The private bank is a separate repository; this low-frequency check picks
-  # up its changes without requiring a second callback token/workflow.
   schedule:
     - cron: "23 4 * * *"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: github-pages
@@ -30,106 +26,130 @@ concurrency:
 
 jobs:
   build:
-    # Build only trusted main-branch commits; never run private-bank secrets for PRs.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    environment: github-pages
     steps:
-      - name: Checkout builder
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Checkout private problem bank
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check deployment configuration
+        id: targets
+        env:
+          OWNER: ${{ github.repository_owner }}
+          BANK: ${{ vars.PRIVATE_BANK_REPOSITORY || format('{0}/problem-bank', github.repository_owner) }}
+          PAGES: ${{ vars.PAGES_REPOSITORY || format('{0}/{0}.github.io', github.repository_owner) }}
+          APP_ID: ${{ vars.TRAINING_APP_CLIENT_ID || vars.TRAINING_APP_ID }}
+          HAS_KEY: ${{ secrets.TRAINING_APP_PRIVATE_KEY != '' }}
+          HAS_ADMIN: ${{ secrets.ADMIN_PASSWORD != '' }}
+          HAS_STATE: ${{ secrets.BUILD_STATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${BANK,,}" != "${OWNER,,}/problem-bank" || "${PAGES,,}" != "${OWNER,,}/${OWNER,,}.github.io" ]]; then
+            echo "::error::Expected $OWNER/problem-bank and $OWNER/$OWNER.github.io"
+            exit 1
+          fi
+          if [[ -z "$APP_ID" || "$HAS_KEY" != true || "$HAS_ADMIN" != true || "$HAS_STATE" != true ]]; then
+            echo "::error::Check the github-pages environment for TRAINING_APP_CLIENT_ID (or TRAINING_APP_ID), TRAINING_APP_PRIVATE_KEY, ADMIN_PASSWORD and BUILD_STATE_KEY."
+            exit 1
+          fi
+          echo "pages=${OWNER,,}.github.io" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: ${{ vars.PRIVATE_BANK_REPOSITORY }}
-          token: ${{ secrets.PRIVATE_BANK_WRITE_TOKEN }}
-          path: problem-bank
-          persist-credentials: true
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: site-src/package-lock.json
-      - name: Install builder dependencies
-        run: python -m pip install -r requirements.txt
-      - name: Restore encrypted incremental state
-        shell: bash
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      # Finish npm scripts before checking out any private files.
+      - run: npm ci && npm run build
+        working-directory: site-src
+      - name: Create problem bank token
+        id: bank-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: ${{ vars.TRAINING_APP_CLIENT_ID }}
+          app-id: ${{ vars.TRAINING_APP_ID }}
+          private-key: ${{ secrets.TRAINING_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: problem-bank
+          permission-contents: write
+      - name: Require private bank
+        env:
+          GH_TOKEN: ${{ steps.bank-token.outputs.token }}
         run: |
-          mkdir -p .training-cache
-          if [[ -f problem-bank/.training-state/state.enc ]]; then
-            cp problem-bank/.training-state/state.enc .training-cache/state.enc
-          fi
-      - name: Build encrypted static resources
+          test "$(gh api "repos/$GITHUB_REPOSITORY_OWNER/problem-bank" --jq .visibility)" = private
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ github.repository_owner }}/problem-bank
+          ref: main
+          token: ${{ steps.bank-token.outputs.token }}
+          path: problem-bank
+      - name: Build encrypted data
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
           BUILD_STATE_KEY: ${{ secrets.BUILD_STATE_KEY }}
-          CONTEST_PASSWORDS_JSON: ${{ secrets.CONTEST_PASSWORDS_JSON }}
           REFRESH_CONTEST: ${{ inputs.refresh_contest }}
-        shell: bash
         run: |
+          set -euo pipefail
           args=()
-          if [[ -n "$REFRESH_CONTEST" ]]; then
+          if [[ -n "${REFRESH_CONTEST:-}" ]]; then
             args+=(--refresh-contest "$REFRESH_CONTEST")
           fi
-          python -m builder.build --bank problem-bank --site site-src/public --state .training-cache/state.enc "${args[@]}"
-      - name: Install frontend dependencies
-        working-directory: site-src
-        run: npm ci
-      - name: Build static frontend
-        working-directory: site-src
-        run: npm run build
-      - name: Verify no plaintext resources in publish directory
-        shell: bash
-        run: |
-          test -f site-src/dist/data/index.json
+          test ! -e site-src/dist/data
+          python -m builder.build --bank problem-bank --site site-src/dist \
+            --state problem-bank/.training-state/state.enc "${args[@]}"
           test -f site-src/dist/index.html
-          if find site-src/dist/data -type f \( -name 'statement.md' -o -name 'problem.yml' -o -name 'contest.yml' -o -name 'README.md' \) | grep -q .; then
-            echo 'Plaintext private resources found in dist/data' >&2
+          test -f site-src/dist/data/index.json
+          test -f site-src/dist/data/admin.json
+          if find site-src/dist -type l -print -quit | grep -q . || \
+             find site-src/dist/data -type f ! -path 'site-src/dist/data/index.json' \
+               ! -path 'site-src/dist/data/admin.json' ! -path 'site-src/dist/data/resources/*/*.enc' \
+               ! -path 'site-src/dist/data/manifests/*.enc' -print -quit | grep -q .; then
+            echo "::error::Unexpected publish files"
             exit 1
           fi
-      - name: Persist encrypted incremental state to private bank
-        env:
-          GIT_AUTHOR_NAME: training-builder[bot]
-          GIT_AUTHOR_EMAIL: training-builder[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: training-builder[bot]
-          GIT_COMMITTER_EMAIL: training-builder[bot]@users.noreply.github.com
-        shell: bash
-        run: |
-          mkdir -p problem-bank/.training-state
-          cp .training-cache/state.enc problem-bank/.training-state/state.enc
-          git -C problem-bank add .training-state/state.enc .training-state/resources .training-state/manifests
-          if ! git -C problem-bank diff --cached --quiet; then
-            git -C problem-bank commit -m "Update encrypted training-site resource state"
-            git -C problem-bank push
-          fi
-      - name: Publish to the separate Pages repository
-        if: vars.PAGES_REPOSITORY != ''
-        env:
-          GH_TOKEN: ${{ secrets.PAGES_REPOSITORY_TOKEN }}
-          PAGES_REPOSITORY: ${{ vars.PAGES_REPOSITORY }}
-        shell: bash
-        run: |
-          test -n "$GH_TOKEN" || { echo 'Set PAGES_REPOSITORY_TOKEN for a separate Pages repository.' >&2; exit 1; }
-          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${PAGES_REPOSITORY}.git" pages-repo
-          find pages-repo -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-          cp -a site-src/dist/. pages-repo/
-          git -C pages-repo config user.name "training-builder[bot]"
-          git -C pages-repo config user.email "training-builder[bot]@users.noreply.github.com"
-          git -C pages-repo add -A
-          if ! git -C pages-repo diff --cached --quiet; then
-            git -C pages-repo commit -m "Publish encrypted training platform"
-            git -C pages-repo push
-          fi
-      - name: Upload Pages artifact
-        if: vars.PAGES_REPOSITORY == ''
-        uses: actions/upload-pages-artifact@983d7736d9b0ae728b81ab479565c72886d7745b
+      - name: Create Pages repository token
+        id: pages-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
-          path: site-src/dist
-      - name: Deploy to Pages
-        if: vars.PAGES_REPOSITORY == ''
-        id: deployment
-        uses: actions/deploy-pages@d68c7c3fd1b9e13a2f82fd042aa7bdc7f4df9387
+          client-id: ${{ vars.TRAINING_APP_CLIENT_ID }}
+          app-id: ${{ vars.TRAINING_APP_ID }}
+          private-key: ${{ secrets.TRAINING_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.targets.outputs.pages }}
+          permission-contents: write
+      - name: Persist encrypted snapshots in private bank
+        working-directory: problem-bank
+        run: |
+          git add -- .training-state/state.enc .training-state/resources .training-state/manifests
+          if ! git diff --cached --quiet; then
+            git -c user.name='training-builder[bot]' -c user.email='training-builder[bot]@users.noreply.github.com' \
+              commit -m "Update encrypted training state"
+            git push origin HEAD:main
+          fi
+      - name: Publish static files to organization Pages
+        env:
+          GH_TOKEN: ${{ steps.pages-token.outputs.token }}
+          PAGES_NAME: ${{ steps.targets.outputs.pages }}
+        run: |
+          set -euo pipefail
+          # Keep the token out of the remote URL, including for the first push to an empty repo.
+          git -c credential.helper='!gh auth git-credential' clone --depth 1 \
+            "https://github.com/$GITHUB_REPOSITORY_OWNER/$PAGES_NAME.git" pages-repo
+          cd pages-repo
+          if git rev-parse --verify HEAD >/dev/null 2>&1; then
+            test "$(git branch --show-current)" = main
+            git rm -rq --ignore-unmatch -- assets data index.html .nojekyll
+          fi
+          cp -R ../site-src/dist/{index.html,assets,data} .
+          touch .nojekyll
+          git add -- index.html assets data .nojekyll
+          if ! git diff --cached --quiet; then
+            git -c user.name='training-builder[bot]' -c user.email='training-builder[bot]@users.noreply.github.com' \
+              commit -m "Publish encrypted training site"
+            git -c credential.helper='!gh auth git-credential' push origin HEAD:refs/heads/main
+          fi

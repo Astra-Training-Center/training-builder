@@ -12,15 +12,13 @@ import re
 import shutil
 import stat
 import sys
-import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
-from yaml.constructor import ConstructorError
 
-from .crypto import CryptoError, b64, encode_envelope, password_envelope, resource_envelope
+from .crypto import b64, encode_envelope, password_envelope, resource_envelope
 
 ID_RE = re.compile(r"^[1-9][0-9]*$")
 TYPES = {"default", "interactive", "submit_answer", "communication"}
@@ -45,10 +43,29 @@ def dump_json(data: Any) -> bytes:
     return (json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
+class ContestLoader(yaml.SafeLoader):
+    """Reject ambiguous keys and aliases into public fields."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_scalar(key) for key, _ in node.value]
+        if len(keys) != len(set(keys)):
+            raise yaml.YAMLError("duplicate key")
+        return super().construct_mapping(node, deep)
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            raise yaml.YAMLError("alias")
+        return super().compose_node(parent, index)
+
+
 def load_yaml(path: Path) -> dict[str, Any]:
     try:
-        value = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as exc:
+        loader = ContestLoader if path.name == "contest.yml" else yaml.SafeLoader
+        value = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
+    except (OSError, UnicodeError, yaml.YAMLError, ValueError) as exc:
+        if path.name == "contest.yml":
+            # PyYAML diagnostics can include the password line in public CI logs.
+            fail(f"{path}: invalid UTF-8 YAML (use unique keys, no aliases and a quoted password)")
         fail(f"{path}: cannot read valid UTF-8 YAML: {exc}")
     if not isinstance(value, dict):
         fail(f"{path}: expected a YAML mapping")
@@ -108,9 +125,16 @@ def scan_bank(root: Path) -> tuple[dict, dict]:
                 if not yml.is_file() or yml.is_symlink():
                     fail(f"Contest {folder.name}: missing contest.yml")
                 cfg = load_yaml(yml)
-                require_exact_keys(cfg, {"title", "problems"}, yml)
+                if set(cfg) != {"title", "problems", "contest_password"}:
+                    fail(f"{yml}: expected exactly title, problems and contest_password")
                 if not isinstance(cfg["title"], str) or not cfg["title"].strip():
                     fail(f"Contest {folder.name}: title must be a non-empty string")
+                if not isinstance(cfg["contest_password"], str) or not cfg["contest_password"].strip():
+                    fail(f"Contest {folder.name}: contest_password must be a non-empty string")
+                if "\n" in cfg["contest_password"] or "\r" in cfg["contest_password"]:
+                    fail(f"Contest {folder.name}: contest_password must fit on one line")
+                if cfg["contest_password"] == cfg["title"]:
+                    fail(f"Contest {folder.name}: contest_password cannot be the public title")
                 if not isinstance(cfg["problems"], list) or any(type(x) is not int or x <= 0 for x in cfg["problems"]):
                     fail(f"Contest {folder.name}: problems must be an ordered list of positive integers")
                 missing = [str(n) for n in cfg["problems"] if str(n) not in problems]
@@ -248,13 +272,9 @@ def namespace_markdown_assets(markdown: str, prefix: str) -> str:
     return pattern.sub(replace, result)
 
 
-def manifest_url(path: str) -> str:
-    return path
-
-
 def read_password(name: str, env_name: str, secret_file: Path | None) -> str:
     value = os.environ.get(env_name)
-    if value:
+    if value and value.strip():
         return value
     if secret_file and secret_file.is_file():
         try:
@@ -262,21 +282,9 @@ def read_password(name: str, env_name: str, secret_file: Path | None) -> str:
             value = secrets.get(name)
         except Exception as exc:
             fail(f"Unable to read local secret file {secret_file}: {exc}")
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         fail(f"Missing secret {name}: set environment variable {env_name} or local ignored secrets.json")
     return value
-
-
-def load_state(path: Path) -> dict:
-    if not path.exists():
-        return {"version": 1, "resources": {}, "manifests": {}}
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-        if state.get("version") != 1 or not isinstance(state.get("resources"), dict):
-            fail(f"Unsupported encrypted state format: {path}")
-        return state
-    except (OSError, json.JSONDecodeError) as exc:
-        fail(f"Cannot load encrypted state {path}: {exc}")
 
 
 def write_private_state(path: Path, state: dict, key: bytes) -> None:
@@ -369,6 +377,31 @@ def seal_resource(data: bytes, identity: str, state: dict, data_dir: Path,
     return {"url": relative, "key": b64(key), "sha256": digest, "encrypted_sha256": blob}
 
 
+def restore_snapshot(value: Any, data_dir: Path, archive_dir: Path) -> None:
+    """Only recover blobs referenced by the locked contest, never the whole archive."""
+    if isinstance(value, list):
+        for item in value:
+            restore_snapshot(item, data_dir, archive_dir)
+    elif isinstance(value, dict):
+        if "encrypted_sha256" in value and "url" in value and "key" in value:
+            digest = value["encrypted_sha256"]
+            rel = value["url"]
+            if not re.fullmatch(r"[0-9a-f]{64}", digest) or rel != f"resources/{digest[:2]}/{digest}.enc":
+                fail("Invalid snapshot resource path")
+            target = data_dir / rel
+            if not target.exists():
+                src = archive_dir / rel
+                if not src.is_file() or src.is_symlink():
+                    fail(f"Missing snapshot resource: {rel}")
+                blob = src.read_bytes()
+                if sha(blob) != digest:
+                    fail(f"Damaged snapshot resource: {rel}")
+                put(target, blob)
+        else:
+            for item in value.values():
+                restore_snapshot(item, data_dir, archive_dir)
+
+
 def make_admin_archive(files: dict[str, bytes], problem_id: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -376,7 +409,10 @@ def make_admin_archive(files: dict[str, bytes], problem_id: str) -> bytes:
             p = PurePosixPath(name)
             if p.is_absolute() or ".." in p.parts or "\\" in name:
                 fail(f"Unsafe path in administrator archive: {name!r}")
-            zf.writestr(f"{problem_id}/{p.as_posix()}", data)
+            # A wall-clock ZIP timestamp would change every scheduled build.
+            info = zipfile.ZipInfo(f"{problem_id}/{p.as_posix()}")
+            info.create_system = 3
+            zf.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
     return buf.getvalue()
 
 
@@ -464,40 +500,12 @@ def build(args: argparse.Namespace) -> None:
     archive_dir = args.encrypted_archive or (root / ".training-state")
     if archive_dir.is_symlink():
         fail(f"Refusing encrypted archive symlink: {archive_dir}")
-    if archive_dir.is_dir():
-        for current, _, files in os.walk(archive_dir):
-            for name in files:
-                src = Path(current) / name
-                rel = src.relative_to(archive_dir)
-                # State contains raw per-resource keys encrypted under the
-                # separate BUILD_STATE_KEY. Never copy even its ciphertext
-                # into the public static data directory.
-                if rel.as_posix() == "state.enc" or src.is_symlink():
-                    continue
-                # Archive paths mirror published data paths (resources/... and
-                # manifests/...), so older referenced versions can be restored.
-                dest = data_dir / rel
-                if not dest.exists():
-                    put(dest, src.read_bytes())
+    original_state = sha(dump_json(state))
     admin_password = read_password("admin_password", "ADMIN_PASSWORD", args.secrets)
-    contest_passwords: dict[str, str] = {}
-    try:
-        local_secrets = json.loads(args.secrets.read_text(encoding="utf-8")) if args.secrets.is_file() else {}
-    except Exception as exc:
-        fail(f"Cannot parse {args.secrets}: {exc}")
-    env_passwords = {}
-    if os.environ.get("CONTEST_PASSWORDS_JSON"):
-        try:
-            env_passwords = json.loads(os.environ["CONTEST_PASSWORDS_JSON"])
-            if not isinstance(env_passwords, dict):
-                fail("CONTEST_PASSWORDS_JSON must be a JSON object keyed by numeric contest id")
-        except json.JSONDecodeError as exc:
-            fail(f"CONTEST_PASSWORDS_JSON is invalid JSON: {exc}")
-    for cid in contests:
-        pw = os.environ.get(f"CONTEST_PASSWORD_{cid}") or env_passwords.get(cid) or local_secrets.get("contests", {}).get(cid)
-        if not isinstance(pw, str) or not pw:
-            fail(f"Missing Contest Password for contest {cid}: set CONTEST_PASSWORD_{cid} or secrets.json contests.{cid}")
-        contest_passwords[cid] = pw
+    contest_passwords = {cid: cfg.pop("contest_password") for cid, cfg in contests.items()}
+    passwords = contest_passwords.values()
+    if admin_password in passwords or len(set(passwords)) != len(passwords):
+        fail("Use a different password for Admin and each contest")
 
     data_dir.mkdir(parents=True, exist_ok=True)
     public_problems = []
@@ -565,9 +573,13 @@ def build(args: argparse.Namespace) -> None:
         except UnicodeDecodeError:
             fail(f"Contest {cid}: contest.md must be UTF-8")
         contest_tree = collect_tree(root, folder)
+        # Only an export-safe config may enter attachment maps or Admin ZIPs.
+        contest_tree["contest.yml"] = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False).encode("utf-8")
         contest_attachment_refs = resolve_statement_assets(contest_md_text)
         contest_attachments = {}
         for ref in contest_attachment_refs:
+            if ref.casefold() in {"contest.yml", "readme.md"}:
+                fail(f"Contest {cid}: contest.md cannot link private configuration or notes")
             if ref not in contest_tree:
                 fail(f"Contest {cid}: contest.md references missing attachment {ref}")
             contest_attachments[ref] = seal_resource(contest_tree[ref], f"contest:{cid}:attachment:{ref}", state, data_dir, archive_dir)
@@ -594,6 +606,7 @@ def build(args: argparse.Namespace) -> None:
         manifest_content = candidate_manifest
         if cid in contest_locks and cid not in refresh_ids:
             manifest_content = contest_locks[cid]["manifest"]
+            restore_snapshot(manifest_content, data_dir, archive_dir)
         else:
             contest_locks[cid] = {"manifest": candidate_manifest,
                                   "pinned_at_source_hash": sha(dump_json(candidate_manifest))}
@@ -621,21 +634,12 @@ def build(args: argparse.Namespace) -> None:
                                 "problems": [{"letter": p["letter"], "id": p["problem_id"],
                                               "title": p["title"]} for p in manifest_content["problems"]],
                                 "manifest": manifest_resource})
-        cfiles = collect_tree(root, folder)
+        cfiles = contest_tree
         cfiles["statement.md"] = full_statement
         letters = [x["letter"] for x in entries]
         build_sh, rebuild_py = contest_build_scripts(letters)
         cfiles["build.sh"] = build_sh
         cfiles["rebuild_statement.py"] = rebuild_py
-        for entry in entries:
-            pid, lab = entry["problem_id"], entry["letter"]
-            for rel, blob in collect_tree(root, root / "problems" / pid).items():
-                cfiles[f"problems/{lab}/{rel}"] = blob
-        for common in (root / "common").glob("**/*") if (root / "common").is_dir() else []:
-            if common.is_symlink():
-                fail(f"Refusing common dependency symlink: {common}")
-            if common.is_file():
-                cfiles[f"common/{common.relative_to(root / 'common').as_posix()}"] = read_regular_file(root, common)
         root_files = {name: blob for name, blob in cfiles.items() if not name.startswith("problems/")}
         for common in (root / "common").glob("**/*") if (root / "common").is_dir() else []:
             if common.is_symlink():
@@ -649,7 +653,6 @@ def build(args: argparse.Namespace) -> None:
         contest_problem_resources = []
         for entry in entries:
             pid, lab = entry["problem_id"], entry["letter"]
-            pmeta = admin_problem_meta[pid]
             contest_problem_resources.append({"letter": lab, "problem_id": int(pid)})
         cfiles_meta = {"files": sorted(root_files), "files_resources": contest_file_resources,
             "problems": contest_problem_resources, "resources": {
@@ -682,7 +685,14 @@ def build(args: argparse.Namespace) -> None:
         state.setdefault("manifests", {})["admin"] = {"content_sha256": admin_digest,
             "password_fingerprint": pw_hash, "url": admin_url}
     put(data_dir / "admin.json", dump_json({"manifest": admin_url}))
-    write_private_state(args.state, state, state_key)
+    # Retire superseded password envelopes from repeated local builds, too.
+    active = {admin_url, *(c["manifest"] for c in public_contests)}
+    for path in (data_dir / "manifests").rglob("*.enc"):
+        rel = path.relative_to(data_dir).as_posix()
+        if rel not in active and re.fullmatch(r"manifests/(?:admin|contests/[1-9][0-9]*)-[0-9a-f]{16}\.enc", rel):
+            path.unlink()
+    if not args.state.exists() or sha(dump_json(state)) != original_state:
+        write_private_state(args.state, state, state_key)
     if args.html_site:
         html_site = args.html_site.resolve()
         if html_site.is_symlink():

@@ -18,3 +18,5 @@ private-secrets.json
 *.o
 *.obj
 /problems/*/data/
+*.pem
+*.key
