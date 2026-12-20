@@ -26,7 +26,7 @@ async function login() {
   busy.value = true
   password.value = error.value = ''
   try {
-    const pointer = await jsonAt('admin-v2.json', { cache: 'no-store' })
+    const pointer = await jsonAt('admin-v3.json', { cache: 'no-store' })
     const { content } = await decryptEnvelope(pointer.manifest, { password: input })
     if (!content.methods_key || !content.problems || !content.contests) throw Error('Missing admin data')
     if (current === generation) admin.value = content

@@ -115,9 +115,11 @@ jobs:
           test ! -e site-src/dist/data/scores.json
           test -f site-src/dist/data/admin.json
           cmp site-src/dist/data/admin.json site-src/dist/data/admin-v2.json
+          cmp site-src/dist/data/admin.json site-src/dist/data/admin-v3.json
           if find site-src/dist -type l -print -quit | grep -q . || \
               find site-src/dist/data -type f \
-                ! -path 'site-src/dist/data/admin-v2.json' \
+                 ! -path 'site-src/dist/data/admin-v2.json' \
+                 ! -path 'site-src/dist/data/admin-v3.json' \
                ! -path 'site-src/dist/data/admin.json' ! -path 'site-src/dist/data/resources/*/*.enc' \
                 ! -path 'site-src/dist/data/manifests/admin-*.enc' -print -quit | grep -q .; then
             echo "::error::Unexpected publish files"

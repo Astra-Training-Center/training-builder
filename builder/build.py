@@ -605,6 +605,7 @@ def build(args: argparse.Namespace) -> None:
     pointer = dump_json({"manifest": admin_url})
     put(data_dir / "admin.json", pointer)  # Older clients.
     put(data_dir / "admin-v2.json", pointer)
+    put(data_dir / "admin-v3.json", pointer)
     # Retire superseded password envelopes from repeated local builds, too.
     active = {admin_url}
     if legacy_export:

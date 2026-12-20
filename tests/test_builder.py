@@ -292,6 +292,7 @@ class BuilderTests(unittest.TestCase):
             self.assertEqual(json.loads(decrypt_envelope(contest_env_after, contest_password.encode(), password_wrapped=True)), contest_manifest)
             admin_pointer = json.loads((data / "admin.json").read_text(encoding="utf-8"))
             self.assertEqual(json.loads((data / "admin-v2.json").read_bytes()), admin_pointer)
+            self.assertEqual(json.loads((data / "admin-v3.json").read_bytes()), admin_pointer)
             admin_env = json.loads((data / admin_pointer["manifest"]).read_text(encoding="utf-8"))
             admin_manifest = json.loads(decrypt_envelope(admin_env, admin_password.encode(), password_wrapped=True))
             self.assertEqual(admin_manifest["issue_snapshot"], snapshot)

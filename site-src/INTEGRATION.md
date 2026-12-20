@@ -4,7 +4,7 @@ The static Vue/Vite client mounts the site only after decrypting the administrat
 
 ## Admin pointer
 
-Clients supporting encrypted reflections load `data/admin-v2.json` with `cache: 'no-store'`. It has the same contents as `data/admin.json` for older clients. The versioned path prevents an old cached pointer from selecting a manifest without `methods_key`. The key belongs only in the encrypted admin manifest and private encrypted build state.
+Current clients load `data/admin-v3.json` with `cache: 'no-store'`. It has the same contents as `data/admin.json` and `data/admin-v2.json` for older clients. The versioned path prevents an old cached pointer from selecting a manifest without the encrypted issue snapshot. The reflection key and issue snapshot belong only in the encrypted admin manifest; the key also lives in private encrypted build state.
 
 Both pointers contain only `{"manifest":"manifests/admin-<hash>.enc"}`. The decrypted manifest supplies the entire catalog. Only authenticated encrypted review and reflection entries are displayed. GitHub issue metadata remains public.
 
