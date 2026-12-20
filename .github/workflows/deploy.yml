@@ -16,6 +16,8 @@ on:
       - ".github/workflows/deploy.yml"
   schedule:
     - cron: "23 4 * * *"
+  issues:
+    types: [opened, edited, deleted, closed, reopened]
 
 permissions:
   contents: read
@@ -27,7 +29,11 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    # Rebuild on review/method issues only; other issue traffic must not publish.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'issues' ||
+      contains(fromJSON('["Astra · 加密评价 v1", "Astra · 加密复盘 v1"]'), github.event.issue.title))
     runs-on: ubuntu-latest
     environment: github-pages
     steps:

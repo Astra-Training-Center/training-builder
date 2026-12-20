@@ -1,6 +1,7 @@
 import { readEntries, sealEntry } from './methods.js'
 
-const repo = 'Astra-Training-Center/astra-training-center.github.io'
+// Reviews live in this repository so an `issues` event can rebuild the site.
+const repo = 'Astra-Training-Center/training-builder'
 export const issues = `https://github.com/${repo}/issues`
 
 const title = 'Astra · 加密评价 v1'

@@ -26,7 +26,8 @@ async function login() {
   busy.value = true
   password.value = error.value = ''
   try {
-    const pointer = await jsonAt('admin-v3.json', { cache: 'no-store' })
+    // The CDN caches data files for 10 minutes; the pointer is tiny, so always fetch fresh.
+    const pointer = await jsonAt(`admin-v3.json?v=${Date.now()}`, { cache: 'no-store' })
     const { content } = await decryptEnvelope(pointer.manifest, { password: input })
     if (!content.methods_key || !content.problems || !content.contests) throw Error('Missing admin data')
     if (current === generation) admin.value = content
