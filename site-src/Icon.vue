@@ -1,6 +1,7 @@
 <script setup>
 defineProps({ name: String, size: { type: Number, default: 18 } })
 const paths = {
+  methods: 'M14 4 20 10M4 20l5-1L22 6l-4-4L5 15zM13 21h8',
   reviews: 'M5 3h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-6 4V5a2 2 0 0 1 2-2ZM7 8h10M7 13h6',
   filter: 'M3 6h5m4 0h9M3 18h11m4 0h3M3 12h12m4 0h2M8 4h4v4H8zM15 10h4v4h-4zM14 16h4v4h-4z',
   check: 'm4 12 5 5L20 6',

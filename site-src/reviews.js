@@ -37,7 +37,7 @@ export function averages(posts) {
   return `难度 ${mean('difficulty')} · 质量 ${mean('quality')} · ${posts.length} 人`
 }
 
-export async function fetchReviews(problems, headers = {}) {
+export async function fetchIssues(headers = {}) {
   const items = []
   for (let page = 1; ; page++) {
     const response = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=100&page=${page}`, {
@@ -47,5 +47,5 @@ export async function fetchReviews(problems, headers = {}) {
     items.push(...await response.json())
     if (!response.headers.get('link')?.includes('rel="next"')) break
   }
-  return collectReviews(items, problems)
+  return items
 }

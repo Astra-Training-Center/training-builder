@@ -2,11 +2,13 @@
 import { computed, ref, watch, nextTick } from 'vue'
 import Icon from './Icon.vue'
 import Reviews from './Reviews.vue'
-import { averages, fetchReviews } from './reviews.js'
+import Methods from './Methods.vue'
+import { averages, collectReviews, fetchIssues } from './reviews.js'
+import { methodTitle } from './methods.js'
 import mark from './astra.svg'
 import { jsonAt, decryptEnvelope, decryptResource, safeMarkdown, textOf, downloadBytes, contestZip } from './resources.js'
 
-const nav = [['home', '首页', '#/'], ['book', '题库', '#/problems'], ['trophy', '比赛', '#/contests'], ['reviews', '题目评价', '#/reviews']]
+const nav = [['home', '首页', '#/'], ['book', '题库', '#/problems'], ['trophy', '比赛', '#/contests'], ['reviews', '题目评价', '#/reviews'], ['methods', '题目做法', '#/methods']]
 const types = { default: '传统题', interactive: '交互题', submit_answer: '提交答案题', communication: '通信题' }
 const index = ref({ problems: [], contests: [] })
 const loading = ref(true)
@@ -19,7 +21,8 @@ const parts = computed(() => route.value.slice(2).split('/'))
 const page = computed(() => parts.value[0] || 'home')
 const id = computed(() => parts.value[1])
 const home = computed(() => page.value === 'home')
-const section = computed(() => home.value ? 'home' : page.value === 'reviews' ? 'reviews' : page.value.startsWith('problem') ? 'book' : 'trophy')
+const section = computed(() => page.value.startsWith('problem') ? 'book' : page.value.startsWith('contest') ? 'trophy' : page.value)
+const methods = ref(null)
 const posts = ref(null)
 const reviewBusy = ref(false)
 const reviewError = ref(false)
@@ -28,7 +31,11 @@ async function refreshReviews() {
   if (reviewBusy.value) return
   reviewBusy.value = true
   reviewError.value = false
-  try { posts.value = await fetchReviews(index.value.problems) }
+  try {
+    const items = await fetchIssues()
+    posts.value = collectReviews(items, index.value.problems)
+    methods.value = items.filter(item => item.title === methodTitle)
+  }
   catch {
     reviewError.value = true
     if (!posts.value) {
@@ -281,7 +288,7 @@ window.addEventListener('hashchange', navigate)
 watch([route, admin, session, loading], () => {
   clearReader()
   if (loading.value || failed.value) return
-  if (['reviews', 'problem', 'contest'].includes(page.value) && !posts.value) refreshReviews()
+  if ((['reviews', 'problem', 'contest'].includes(page.value) || (page.value === 'methods' && admin.value)) && !posts.value) refreshReviews()
   if (page.value === 'problem' && problem.value) {
     if (record.value) openFile('statement.md')
   }
@@ -377,7 +384,7 @@ load()
               <span class="number">#{{ p.id }}</span>
               <div class="problem-name">
                 <button class="link" @click.stop="selectProblem(p)">{{ p.title }} <Icon v-if="!admin" name="lock" :size="14"/></button>
-                <a :href="'#/reviews/' + p.id" @click.stop>查看评价</a>
+                <div @click.stop><a :href="'#/reviews/' + p.id">查看评价</a> · <a :href="'#/methods/' + p.id">题目做法</a></div>
               </div>
               <span>{{ types[p.type] }}</span><span>{{ p.time_limit }} ms</span><span>{{ memory(p.memory_limit) }}</span>
               <div class="tags"><button v-for="t in tagsOf(p)" :key="t" @click.stop="filterTag(t)">{{ t }}</button></div>
@@ -407,6 +414,15 @@ load()
           </div>
         </section>
       </template>
+      <template v-else-if="page === 'methods' && (!id || problem)">
+        <Methods v-if="admin?.methods_key" :key="'methods-' + id"
+          :problems="index.problems" :problem="problem" :items="methods" :secret="admin.methods_key"
+          :busy="reviewBusy" :error="reviewError" @refresh="refreshReviews"/>
+        <div v-else-if="!admin" class="panel notice"><Icon name="lock"/>输入管理员密码后可阅读和撰写题目做法。
+          <button @click="askAdmin()">管理员登录</button>
+        </div>
+        <div v-else class="notice">管理员资料版本过旧，请刷新后重新登录。</div>
+      </template>
       <Reviews v-else-if="page === 'reviews' && (!id || problem)" :key="id || 'all'"
         :problems="index.problems" :problem="problem" :posts="posts"
         :busy="reviewBusy" :error="reviewError" :snapshot="scores[id]" @refresh="refreshReviews"/>
@@ -420,6 +436,7 @@ load()
           <span>{{ types[problem.type] }}</span><span>{{ problem.time_limit }} ms</span><span>{{ memory(problem.memory_limit) }}</span>
           <div class="tags"><button v-for="t in tagsOf(problem)" :key="t" @click="filterTag(t)">{{ t }}</button></div>
           <a :href="'#/reviews/' + id">{{ rating(id) }} · 题目评价</a>
+          <a :href="'#/methods/' + id">题目做法</a>
         </div>
         <div class="panel notice" v-if="!record"><Icon name="lock"/>需要管理员密码才能查看题目。<button @click="askAdmin()">管理员登录</button></div>
         <div class="panel" v-else>
@@ -462,6 +479,7 @@ load()
             <span>{{ p.time_limit }} ms</span><span>{{ memory(p.memory_limit) }}</span>
             <span>{{ p.file_io ? p.file_io + '.in / ' + p.file_io + '.out' : '标准输入输出' }}</span>
             <a v-if="p.problem_id || p.id" :href="'#/reviews/' + (p.problem_id || p.id)">{{ rating(p.problem_id || p.id) }} · 评价</a>
+            <a :href="'#/methods/' + p.problem_id">题目做法</a>
           </div>
           <article v-if="html" v-html="html"></article>
           <pre v-else>{{ reading ? '加载中…' : source }}</pre>

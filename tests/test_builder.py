@@ -286,6 +286,14 @@ class BuilderTests(unittest.TestCase):
             admin_pointer = json.loads((data / "admin.json").read_text(encoding="utf-8"))
             admin_env = json.loads((data / admin_pointer["manifest"]).read_text(encoding="utf-8"))
             admin_manifest = json.loads(decrypt_envelope(admin_env, admin_password.encode(), password_wrapped=True))
+            methods_key = admin_manifest["methods_key"]
+            self.assertEqual(len(base64.b64decode(methods_key)), 32)
+            self.assertNotIn(methods_key, json.dumps(contest_manifest))
+            self.assertNotIn(methods_key, json.dumps(index_after))
+            first = json.loads((site / "data/admin.json").read_bytes())
+            first_env = json.loads((site / "data" / first["manifest"]).read_bytes())
+            first_admin = json.loads(decrypt_envelope(first_env, admin_password.encode(), password_wrapped=True))
+            self.assertEqual(first_admin["methods_key"], methods_key)
             self.assertIn("solution.cpp", admin_manifest["problems"]["1"]["files"])
             self.assertEqual(set(admin_manifest["tag_list"]), {"序列", "前缀和", "树", "深度优先搜索"})
             with self.assertRaises(CryptoError):

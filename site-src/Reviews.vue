@@ -45,6 +45,7 @@ function publish() {
     <strong v-if="problem && posts">{{ averages(visible) }}</strong>
     <strong v-else-if="problem && snapshot">{{ snapshot }}（构建时）</strong>
     <a v-if="problem" :href="'#/problem/' + problem.id">查看题目</a>
+    <a v-if="problem" :href="'#/methods/' + problem.id">题目做法</a>
   </div>
   <p v-if="error" role="alert">无法获取最新评价，请稍后重试。<a :href="issues">在 GitHub 查看</a></p>
   <form v-if="problem" class="panel" @submit.prevent="publish">

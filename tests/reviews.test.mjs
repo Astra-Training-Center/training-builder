@@ -1,6 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { averages, collectReviews, reviewUrl } from '../site-src/reviews.js'
+import { candidates, fields, methodTitle, readMethods, sealMethod } from '../site-src/methods.js'
+
+test('admin reflections round trip, respect source and consent, and stay separate from scores', async () => {
+  const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+  const entry = {
+    ...Object.fromEntries(fields.map(([k]) => [k, ''])),
+    id: '1', source: '当场记录', reflection: '有点难\n我还没做完', consent: false
+  }
+  const body = await sealMethod(secret, 'Alice', entry)
+  const item = { ...issue(6, 1, 1, 1, 1), title: methodTitle, body, user: { type: 'User', login: 'alice' } }
+  const items = [item, { ...item, user: { type: 'User', login: 'other' } }, { ...item, state: 'closed' }]
+  const posts = await readMethods(secret, items, problems)
+  assert.deepEqual(posts.map(p => p.entry), [entry])
+  assert.deepEqual(collectReviews(items, problems), [])
+  assert.deepEqual(candidates(posts), [])
+  entry.consent = true
+  item.body = await sealMethod(secret, 'Alice', entry)
+  const exported = candidates(await readMethods(secret, [item], problems))
+  assert.equal(exported[0].notes['感受与理解'], entry.reflection)
+  assert.equal(exported[0].author, undefined)
+})
 
 const problems = [{ id: 1 }, { id: 2 }]
 function issue(number, author, id, difficulty, quality) {

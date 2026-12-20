@@ -561,6 +561,7 @@ def build(args: argparse.Namespace) -> None:
              "contests": public_contests, "public_tags": bool(args.public_tags)}
     put(data_dir / "index.json", dump_json(index))
     admin_manifest = {"version": 1, "problems": admin_problem_meta, "contests": contest_admin_meta,
+                      "methods_key": state.setdefault("methods_key", b64(os.urandom(32))),
                       "tag_list": sorted({tag for p in problems.values() for tag in p["tags"]})}
     admin_digest = sha(dump_json(admin_manifest))
     old = state.get("manifests", {}).get("admin", {})
