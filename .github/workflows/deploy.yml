@@ -100,7 +100,7 @@ jobs:
             args+=(--refresh-contest "$REFRESH_CONTEST")
           fi
           test ! -e site-src/dist/data
-          python -m builder.build --bank problem-bank --site site-src/dist \
+          python -m builder.build --public-tags --bank problem-bank --site site-src/dist \
             --state problem-bank/.training-state/state.enc "${args[@]}"
           test -f site-src/dist/index.html
           test -f site-src/dist/data/index.json

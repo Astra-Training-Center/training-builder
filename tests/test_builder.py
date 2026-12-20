@@ -1,8 +1,11 @@
 import json
 import os
 import base64
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from argparse import Namespace
 from unittest.mock import patch
 
@@ -10,6 +13,7 @@ import yaml
 from pathlib import Path
 
 from builder.build import BuildError, build, build_contest_markdown, letter, scan_bank, read_private_state, write_private_state
+from builder.contest import build_solutions, adjust_statement_headings, package_samples
 from builder.crypto import CryptoError, decrypt_envelope, password_envelope, resource_envelope
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -28,6 +32,7 @@ def make_bank(bank: Path):
         (folder / "problem.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
         (folder / "statement.md").write_text(f"# {title}\n\nExample", encoding="utf-8")
         (folder / "gen.sh").write_text("exit 1\n", encoding="utf-8")
+        (folder / "gen_sample.sh").write_text("exit 1\n", encoding="utf-8")
         (folder / "solution.cpp").write_text("// private", encoding="utf-8")
     folder = bank / "contests" / "1"
     folder.mkdir(parents=True)
@@ -65,6 +70,32 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(problems["2"]["type"], "interactive")
         self.assertEqual(contests["1"]["problems"], [1, 2])
 
+    def test_requires_sample_generator(self):
+        (self.bank / "problems/1/gen_sample.sh").unlink()
+        with self.assertRaisesRegex(BuildError, "gen_sample.sh"):
+            scan_bank(self.bank)
+
+    def test_statement_cannot_expose_generation_tools(self):
+        folder = self.bank / "problems/1"
+        for name in ("generator.cpp", "validator.cpp", "gen_common.sh"):
+            with self.subTest(name=name):
+                (folder / name).write_text("private", encoding="utf-8")
+                (folder / "statement.md").write_text(f"[link]({name})", encoding="utf-8")
+                with patch.dict(os.environ, BUILD_STATE_KEY=base64.b64encode(os.urandom(32)).decode(), ADMIN_PASSWORD="admin"):
+                    with self.assertRaisesRegex(BuildError, "private tools"):
+                        build(Namespace(bank=self.bank, site=self.root / "site", state=self.root / "state.enc",
+                                        secrets=None, public_tags=False, encrypted_archive=None, refresh_contest=[]))
+
+    def test_samples_require_complete_pairs(self):
+        folder = self.bank / "problems/1/sample"
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, "no sample pairs"):
+            package_samples(self.bank, ["1"])
+        (folder / "01.in").write_bytes(b"1 2")
+        with self.assertRaisesRegex(ValueError, "01.ans"):
+            package_samples(self.bank, ["1"])
+        self.assertFalse((self.bank / "sample.zip").exists())
+
     def test_legacy_type_defaults_to_default(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -74,6 +105,7 @@ class BuilderTests(unittest.TestCase):
             (folder / "problem.yml").write_text("title: Legacy\ntime_limit: 1\nmemory_limit: 1\ntags: []\nfile_io: ''\n", encoding="utf-8")
             (folder / "statement.md").write_text("# Legacy", encoding="utf-8")
             (folder / "gen.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (folder / "gen_sample.sh").write_text("#!/bin/sh\n", encoding="utf-8")
             cfg = scan_bank(root)[0]["4"]
             self.assertEqual(cfg["type"], "default")
 
@@ -86,6 +118,7 @@ class BuilderTests(unittest.TestCase):
             (folder / "problem.yml").write_text("title: Bad\ntype: nope\ntime_limit: 1\nmemory_limit: 1\ntags: []\nfile_io: ''\n", encoding="utf-8")
             (folder / "statement.md").write_text("# Bad", encoding="utf-8")
             (folder / "gen.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (folder / "gen_sample.sh").write_text("#!/bin/sh\n", encoding="utf-8")
             with self.assertRaisesRegex(BuildError, "invalid type"):
                 scan_bank(root)
 
@@ -100,6 +133,89 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("tree.in", text)
         self.assertIn("## B. Paths in a Tree", text)
         self.assertNotIn("内部备注", text)
+
+    def test_markdown_fences_and_heading_depth(self):
+        fence = "~~~~text\n## code\n~~~\n# still code\n~~~~"
+        source = "# Title\n\n## C#\n### Sample\n###### Detail\n" + fence
+        self.assertEqual(adjust_statement_headings(source, "Title"),
+                         "### C#\n#### Sample\n###### Detail\n" + fence)
+
+    def test_solutions_follow_contest_and_filename_order(self):
+        entries = [{"letter": letter(i), "problem_id": pid, "config": {"title": pid}}
+                   for i, pid in enumerate(["2", "1"], 1)]
+        docs = {"1": {}, "2": {"02.md": "## 第二种", "01.md": "# 第一种\n## 分析\n![图](a.png)"}}
+        result = build_solutions("比赛", entries, docs)
+        self.assertEqual(result, "# 比赛 题解汇总\n\n## A. 2\n\n### 第一种\n#### 分析\n"
+                         "![图](problems/A/editorials/a.png)\n\n### 02\n\n#### 第二种\n\n"
+                         "## B. 1\n\n暂无题解。\n")
+
+    def test_rebuild_in_admin_package(self):
+        for name in ("sample", "data"):
+            generated = self.bank / "problems/1" / name
+            generated.mkdir()
+            (generated / "ignored.in").write_bytes(b"generated")
+        folder = self.bank / "problems/1/editorials"
+        folder.mkdir()
+        (folder / "solution.md").write_text("# 方法一\n## 思路\nprivate solution", encoding="utf-8")
+        site = self.root / "site"
+        args = Namespace(bank=self.bank, site=site, state=self.root / "state.enc", secrets=None,
+                         public_tags=True, encrypted_archive=None, refresh_contest=[], html_site=None)
+        with patch.dict(os.environ, BUILD_STATE_KEY=base64.b64encode(os.urandom(32)).decode(), ADMIN_PASSWORD="admin"):
+            build(args)
+        data = site / "data"
+
+        def manifest(url, password):
+            return json.loads(decrypt_envelope(json.loads((data / url).read_bytes()),
+                                               password.encode(), password_wrapped=True))
+
+        def unpack(ref):
+            return decrypt_envelope(json.loads((data / ref["url"]).read_bytes()),
+                                    base64.b64decode(ref["key"]), password_wrapped=False)
+
+        index = json.loads((data / "index.json").read_bytes())
+        admin = manifest(json.loads((data / "admin.json").read_bytes())["manifest"], "admin")
+        student = manifest(index["contests"][0]["manifest"], DEMO_PASSWORD)
+        c = admin["contests"]["1"]
+        package = self.root / "package"
+
+        def extract(dest, refs):
+            for name, ref in refs.items():
+                path = dest / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(unpack(ref))
+
+        extract(package, c["files_resources"])
+        for item in c["problems"]:
+            extract(package / "problems" / item["letter"],
+                    admin["problems"][str(item["problem_id"])]["file_resources"])
+        solutions = (package / "sol.md").read_bytes()
+        self.assertNotIn("gen_sample.sh", json.dumps(student))
+        self.assertTrue((package / "problems/A/gen_sample.sh").is_file())
+        self.assertFalse((package / "problems/A/sample").exists())
+        self.assertFalse((package / "problems/A/data").exists())
+        self.assertIn("bash gen_sample.sh", (package / "build.sh").read_text())
+        self.assertIn(b"private solution", solutions)
+        self.assertNotIn("sol.md", json.dumps(student))
+        self.assertNotIn(c["files_resources"]["sol.md"]["key"], json.dumps(student))
+        statement = unpack(student["statement"])
+        self.assertNotIn(b"private solution", statement)
+        self.assertEqual((package / "statement.md").read_bytes(), statement)
+        (package / "statement.md").unlink()
+        (package / "sol.md").unlink()
+        subprocess.run([sys.executable, str(package / "rebuild_statement.py")], cwd=self.root, check=True)
+        self.assertEqual((package / "statement.md").read_bytes(), statement)
+        self.assertEqual((package / "sol.md").read_bytes(), solutions)
+        self.assertFalse((package / "sample.zip").exists())
+        for label in ("A", "B"):
+            sample = package / "problems" / label / "sample"
+            sample.mkdir()
+            (sample / "01.in").write_bytes(label.encode())
+            (sample / "01.ans").write_bytes(b"answer")
+            (sample / "private.cpp").write_bytes(b"private")
+        subprocess.run([sys.executable, str(package / "rebuild_statement.py"), "--samples"], check=True)
+        with zipfile.ZipFile(package / "sample.zip") as z:
+            self.assertEqual(set(z.namelist()), {"A/01.in", "A/01.ans", "B/01.in", "B/01.ans"})
+            self.assertEqual(z.read("B/01.in"), b"B")
 
     def test_letters_beyond_26(self):
         self.assertEqual([letter(n) for n in (1, 26, 27, 28, 52, 53)], ["A", "Z", "AA", "AB", "AZ", "BA"])

@@ -32,17 +32,17 @@ cd ..
 ```powershell
 $env:BUILD_STATE_KEY = python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
 $env:ADMIN_PASSWORD = python -c "import secrets; print(secrets.token_urlsafe(24))"
-python -m builder.build --bank problem-bank --site site-src/public --state .training-cache/state.enc --encrypted-archive .training-cache/blobs
+python -m builder.build --public-tags --bank problem-bank --site site-src/public --state .training-cache/state.enc --encrypted-archive .training-cache/blobs
 npm --prefix site-src run dev
 ```
 
 如需固定本地管理员密码，可在未设置 `ADMIN_PASSWORD` 时使用已被忽略的 `secrets.json`，格式为 `{"admin_password":"替换为本地高熵密码"}`。比赛密码只从私库的 `contest.yml` 读取。生成静态站点可执行 `npm --prefix site-src run build`，输出位于 `site-src/dist`。
 
-构建器**不会执行任何 `gen.sh`**。前端不保存明文密码/解密内容到 localStorage、IndexedDB 或 URL；解锁数据只存在页面内存。任何已经授权展示的题面仍可被复制或截图，这是静态站点的边界。
+网站构建器**不会执行 `gen.sh` 或 `gen_sample.sh`**。管理员授权和解密后的题面只存在页面内存中。用比赛密码解锁后，当前标签页的 `sessionStorage` 会暂存本场清单的派生密钥，刷新时重新验证。比赛清单变更后需重新解锁。前端不保存明文密码。使用共享设备时请点击“锁定本场”清除对应密钥，或点击“锁定管理员”清除当前标签页的全部授权。任何已经授权展示的题面仍可被复制或截图。
 
 ## 目录约定
 
-题目目录为 `problem-bank/problems/<正整数>/`，至少有 `problem.yml`、`statement.md`、`gen.sh`。编号不补零、不加字母前缀。题解放 `editorials/*.md`，其余源码/文档按需添加。
+题目目录为 `problem-bank/problems/<正整数>/`，至少有 `problem.yml`、`statement.md`、`gen.sh`、`gen_sample.sh`。编号不补零、不加字母前缀。题解放 `editorials/*.md`，其余源码/文档按需添加。
 
 `problem.yml` 固定支持：
 
@@ -69,7 +69,7 @@ contest_password: "替换为本场独立的随机密码"
 
 任何能读取私库的人都能看到密码和历史版本。不得把密码写在标题、说明或其他附件中。网站的管理员清单及下载包中的 `contest.yml` 只保留标题和题号，题面重建脚本仍可使用该配置。
 
-比赛说明写 `contest.md`，内部说明写 `README.md`。题号按顺序生成 A、B…、AA…；整场 statement 包含比赛说明、元数据表与题面，不包括 README/题解。
+比赛说明写 `contest.md`，内部说明写 `README.md`。题号按顺序生成 A、B…、AA…；整场 statement 包含比赛说明、元数据表与题面，不包括 README/题解。单题同名 H1 自动替换为带字母编号的 H2，正文 H2 变为 H3。题解汇总将每份解法的 H1 放在题目 H2 下作为 H3。详细模板见私库 README。
 
 statement 的 Markdown 图片可使用相对路径，但构建器仅加密并授权 statement 中明确引用、且存在于该题目录下的相对图片附件；拒绝路径穿越。外部图片链接不是受控资源，正式题面应使用随题附件。
 
@@ -83,11 +83,17 @@ statement 的 Markdown 图片可使用相对路径，但构建器仅加密并授
 
 注意：密码重置只能重新加密权限清单；无法收回旧密码持有者已经保存的密钥、旧密文或明文。Admin 密码泄露影响整个题库。密码密文可被离线猜测，请使用高熵密码。
 
-构建器完整打包管理员 ZIP；前端能浏览文件目录，并可解密后下载单题 ZIP。整场比赛 ZIP 在 Admin 浏览器端按比赛映射将已解密文件组装，不生成公开预构建 ZIP。比赛 ZIP 的 `build.sh` 按题号顺序运行每题 `gen.sh`（工作目录是题目目录），再运行小型 Python 题面拼接脚本；需本地 Python 3 与 PyYAML。仅对可信、审核过的题库源码运行脚本。
+管理员可在浏览器中下载单题包和整场比赛包。整场 ZIP 在浏览器中按比赛映射组装。审核源码后，在解压目录运行 `bash build.sh`，需要 Bash、Python 3.10+、PyYAML 和各题依赖。可用 `PYTHON=python bash build.sh` 指定解释器。
+
+1. 每题在自己的目录内先运行 `gen.sh` 生成 `data/` 正式数据，再运行 `gen_sample.sh` 生成 `sample/` 下发大样例。每题至少一组，使用数字命名的 `.in` 和同名 `.ans`。
+2. `rebuild_statement.py --samples` 重建 `statement.md`、管理员题解 `sol.md`，并将各题大样例打包为 `sample.zip`，例如 `A/01.in` 和 `A/01.ans`。只重建文档可运行 `python3 rebuild_statement.py`。
+3. 下发大样例时只发送构建成功的 `sample.zip`。请勿向选手发送管理员比赛包。
+
+私库 A+B 标准模板使用 `common/testlib.h`、`generator.cpp`、`validator.cpp` 和 C++17 参考程序。脚本为每个测试点指定固定 seed，生成输入后先校验，再计算答案。保持环境、源码、依赖和参数相同，重复执行 `bash gen.sh` 应得到逐字节相同的 `.in` 和 `.ans`。网站构建只收录源码，不编译或执行这些程序。
 
 题目资源包保留普通小文件（包括小型 `.zip`/静态附件），拒绝符号链接、路径穿越以及单文件大于 64 MiB 的资源；忽略 VCS/依赖/显式构建目录、可执行文件/目标文件、`.ans`、常见凭据文件。生成数据建议放 `data/`/`testdata/` 并通过题库 `.gitignore` 排除。不要把真实凭据或生成数据纳入版本控制。
 
-默认 Guest 索引仅发布题号、题名、type、时空限制；tags 仅存于加密 Admin 清单。`--public-tags` 可选择公开标签，但会向 Guest 暴露标签元数据。
+站点工作流与上述预览命令启用 `--public-tags`。访客可检索题号、题名、类型、时间和空间限制、标签。题库详情需要管理员密码。比赛密码只解锁该比赛的阅读快照。单独使用构建器并省略该参数可隐藏标签。
 
 ## 测试
 
@@ -132,4 +138,4 @@ python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)
 - 新建比赛或改密只需更新私库。先同步 main，避免与 App 写回的加密状态冲突。推送后手动运行构建，或等待每天 04:23 UTC 的定时任务。单独推送私库不会立即触发另一个仓库的工作流。
 - 只换密码时，留空 `refresh_contest`。更改已发布题面时，手动填写比赛编号。新版本移除已替换的密码清单，但历史提交、缓存和已保存的明文无法撤回。
 - 若状态解密失败，检查原来的 `BUILD_STATE_KEY` 和私库状态备份。不要直接删除状态。私库中没有被引用的旧加密文件不会被整目录复制到站点。
-- 比赛 ZIP 的构建依赖由出题人准备。示例题仅用于测试交互，正式训练前请检查题面、数据与脚本。
+- 比赛 ZIP 的构建依赖由出题人准备。示例题 A + B Problem 用于验证题库与比赛。替换已发布的第 1 场时，在私库变更同步后手动运行一次，填写 `refresh_contest=1`。

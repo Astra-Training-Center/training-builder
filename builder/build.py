@@ -18,6 +18,9 @@ from typing import Any
 
 import yaml
 
+from .contest import (
+    build_contest_markdown, build_solutions, letter, markdown_lines, namespace_markdown_assets,
+)
 from .crypto import b64, encode_envelope, password_envelope, resource_envelope
 
 ID_RE = re.compile(r"^[1-9][0-9]*$")
@@ -83,7 +86,7 @@ def validate_problem(pid: str, root: Path) -> dict:
     if not ID_RE.fullmatch(pid):
         fail(f"Invalid problem directory name: {pid!r}; use an unpadded positive integer")
     folder = root / "problems" / pid
-    for name in ("problem.yml", "statement.md", "gen.sh"):
+    for name in ("problem.yml", "statement.md", "gen.sh", "gen_sample.sh"):
         p = folder / name
         if not p.is_file() or p.is_symlink():
             fail(f"Problem {pid}: missing or unsafe required file {p.relative_to(root)}")
@@ -147,21 +150,10 @@ def scan_bank(root: Path) -> tuple[dict, dict]:
     return problems, contests
 
 
-def letter(index: int) -> str:
-    result = ""
-    while index:
-        index, digit = divmod(index - 1, 26)
-        result = chr(65 + digit) + result
-    return result
-
-
-def file_io_labels(cfg: dict) -> tuple[str, str]:
-    return (f"{cfg['file_io']}.in", f"{cfg['file_io']}.out") if cfg["file_io"] else ("stdin", "stdout")
-
-
 def resolve_statement_assets(statement: str) -> set[str]:
     """Only explicitly linked relative Markdown resources are student-facing."""
     refs = set()
+    statement = "\n".join(line for line, code in markdown_lines(statement) if not code)
     for match in re.finditer(r"!?\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\)", statement):
         ref = match.group(1).strip().strip("<>")
         if re.match(r"^(?:[a-z]+:|//|#)", ref, re.I):
@@ -197,7 +189,7 @@ def collect_tree(root: Path, folder: Path) -> dict[str, bytes]:
             dp = cur / d
             if dp.is_symlink():
                 fail(f"Refusing symlink directory in problem resource tree: {dp}")
-            if d in IGNORED_DIRS:
+            if d in IGNORED_DIRS or (cur == folder and folder.parent == root / "problems" and d in {"data", "sample"}):
                 dirnames.remove(d)
         for name in sorted(filenames):
             path = cur / name
@@ -207,69 +199,6 @@ def collect_tree(root: Path, folder: Path) -> dict[str, bytes]:
             data = read_regular_file(root, path)
             files[rel] = data
     return files
-
-
-def build_contest_markdown(title: str, contest_md: str, entries: list[dict]) -> str:
-    lines = [f"# {title}", "", namespace_markdown_assets(contest_md.strip(), "contest-assets/"), "", "## 题目信息", "",
-             "| 题号 | 题目名称 | 时间限制 | 空间限制 | 输入文件 | 输出文件 |",
-             "|---|---|---:|---:|---|---|"]
-    for p in entries:
-        inp, out = file_io_labels(p["config"])
-        vals = [p["letter"], p["config"]["title"], f"{p['config']['time_limit']} ms",
-                f"{p['config']['memory_limit']} KB", inp, out]
-        lines.append("| " + " | ".join(str(v).replace("|", "\\|").replace("\n", " ") for v in vals) + " |")
-    for p in entries:
-        md = adjust_statement_headings(p["statement"].decode("utf-8").strip(), p["config"]["title"])
-        lines.extend(["", f"## {p['letter']}. {p['config']['title']}", "", namespace_images(md, f"problems/{p['letter']}/"), ""])
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def adjust_statement_headings(markdown: str, title: str) -> str:
-    """Remove a redundant leading H1 and lower other headings one level."""
-    output, in_fence, removed_title = [], False, False
-    for line in markdown.splitlines():
-        fence = re.match(r"^\s{0,3}(```+|~~~+)", line)
-        if fence:
-            in_fence = not in_fence
-            output.append(line)
-            continue
-        match = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
-        if match and not in_fence:
-            level, heading = len(match.group(1)), match.group(2).strip()
-            if not removed_title and level == 1 and heading.casefold() == title.casefold():
-                removed_title = True
-                continue
-            output.append("#" * min(level + 1, 6) + " " + heading)
-        else:
-            output.append(line)
-    return "\n".join(output)
-
-
-def namespace_images(markdown: str, prefix: str) -> str:
-    def replace(match):
-        alt, url = match.group(1), match.group(2).strip()
-        if re.match(r"^(?:[a-z]+:|//|#)", url, re.I):
-            return match.group(0)
-        bare = url.strip("<>")
-        suffix = ""
-        for sep in ("?", "#"):
-            if sep in bare:
-                bare, tail = bare.split(sep, 1)
-                suffix += sep + tail
-        return f"![{alt}]({prefix}{bare}{suffix})"
-    return re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", replace, markdown)
-
-
-def namespace_markdown_assets(markdown: str, prefix: str) -> str:
-    """Namespace relative images and linked reading attachments."""
-    result = namespace_images(markdown, prefix)
-    pattern = re.compile(r"(?<!!)\[([^\]]*)\]\((<[^>]+>|[^)]+)\)")
-    def replace(match):
-        label, raw = match.group(1), match.group(2).strip()
-        if re.match(r"^(?:[a-z]+:|//|#)", raw, re.I):
-            return match.group(0)
-        return f"[{label}]({prefix}{raw.strip('<>')})"
-    return pattern.sub(replace, result)
 
 
 def read_password(name: str, env_name: str, secret_file: Path | None) -> str:
@@ -417,62 +346,15 @@ def make_admin_archive(files: dict[str, bytes], problem_id: str) -> bytes:
 
 
 def contest_build_scripts(problem_letters: list[str]) -> tuple[bytes, bytes]:
-    py = r'''#!/usr/bin/env python3
-"""Regenerate contest statement.md from the local contest files."""
-import sys
-from pathlib import Path
-try:
-    import yaml
-except ImportError:
-    raise SystemExit("Missing PyYAML. Install it with: python -m pip install PyYAML")
-root = Path(__file__).resolve().parent
-cfg = yaml.safe_load((root / "contest.yml").read_text(encoding="utf-8"))
-letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-def label(i):
-    s = ""
-    while i:
-        i, r = divmod(i - 1, 26)
-        s = chr(65 + r) + s
-    return s
-rows = []
-for i, number in enumerate(cfg["problems"], 1):
-    letter = label(i)
-    p = root / "problems" / letter
-    meta = yaml.safe_load((p / "problem.yml").read_text(encoding="utf-8"))
-    io = meta.get("file_io", "")
-    rows.append((letter, meta["title"], meta["time_limit"], meta["memory_limit"], io + ".in" if io else "stdin", io + ".out" if io else "stdout", p / "statement.md"))
-parts = ["# " + cfg["title"], "", (root / "contest.md").read_text(encoding="utf-8").strip(), "", "## 题目信息", "", "| 题号 | 题目名称 | 时间限制 | 空间限制 | 输入文件 | 输出文件 |", "|---|---|---:|---:|---|---|"]
-for row in rows:
-    parts.append("| " + " | ".join(str(v).replace("|", "\\|") for v in row[:6]) + " |")
-for letter, title, _, _, _, _, path in rows:
-    md = path.read_text(encoding="utf-8").strip()
-    out = []
-    fenced = False
-    removed = False
-    for line in md.splitlines():
-        if line.lstrip().startswith("```") or line.lstrip().startswith("~~~"):
-            fenced = not fenced
-            out.append(line)
-            continue
-        m = __import__("re").match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", line)
-        if m and not fenced:
-            level, heading = len(m.group(1)), m.group(2).strip()
-            if level == 1 and heading.casefold() == title.casefold() and not removed:
-                removed = True
-                continue
-            out.append("#" * min(level + 1, 6) + " " + heading)
-        else:
-            out.append(line)
-    md = "\n".join(out)
-    import re
-    md = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", lambda m: "![" + m.group(1) + "](problems/" + letter + "/" + m.group(2) + ")" if not re.match(r"^(?:[a-z]+:|//|#)", m.group(2), re.I) else m.group(0), md)
-    parts += ["", f"## {letter}. {title}", "", md]
-(root / "statement.md").write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
-'''.encode("utf-8")
-    sh_lines = ["#!/usr/bin/env bash", "set -euo pipefail", 'ROOT="$(cd "$(dirname "$0")" && pwd)"']
+    py = Path(__file__).with_name("contest.py").read_bytes()
+    sh_lines = ["#!/usr/bin/env bash", "set -euo pipefail", 'ROOT="$(cd "$(dirname "$0")" && pwd)"',
+                'PYTHON="${PYTHON:-python3}"']
     for letter in problem_letters:
-        sh_lines += [f'echo "Building {letter}..."', f'(cd "$ROOT/problems/{letter}" && bash gen.sh) || {{ echo "gen.sh failed for problem {letter}" >&2; exit 1; }}']
-    sh_lines += ['python3 "$ROOT/rebuild_statement.py"', 'echo "Build finished."']
+        sh_lines.append(f'echo "Building {letter}..."')
+        for script in ("gen.sh", "gen_sample.sh"):
+            sh_lines.append(f'(cd "$ROOT/problems/{letter}" && bash {script}) || '
+                            f'{{ echo "{script} failed for problem {letter}" >&2; exit 1; }}')
+    sh_lines += ['"$PYTHON" "$ROOT/rebuild_statement.py" --samples', 'echo "Build finished."']
     return ("\n".join(sh_lines) + "\n").encode(), py
 
 
@@ -510,7 +392,7 @@ def build(args: argparse.Namespace) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     public_problems = []
     admin_problem_meta: dict[str, Any] = {}
-    statement_assets: dict[str, dict[str, bytes]] = {}
+    editorials: dict[str, dict[str, str]] = {}
     problem_resource_refs: dict[str, dict[str, Any]] = {}
     problem_archives: dict[str, bytes] = {}
 
@@ -527,10 +409,20 @@ def build(args: argparse.Namespace) -> None:
         refs = resolve_statement_assets(statement_text)
         assets: dict[str, bytes] = {}
         for ref in refs:
+            if ref.casefold() in {"gen.sh", "gen_sample.sh", "gen_common.sh", "generator.cpp", "validator.cpp", "solution.cpp"}:
+                fail(f"Problem {pid}: statement cannot link private tools or source code")
+            if ref.casefold().startswith("editorials/") or ref.casefold() == "sol.md":
+                fail(f"Problem {pid}: statement cannot link private editorials")
             if ref not in tree:
                 fail(f"Problem {pid}: statement references missing attachment {ref}")
             assets[ref] = tree[ref]
-        statement_assets[pid] = assets
+        editorials[pid] = {}
+        for path, blob in tree.items():
+            if re.fullmatch(r"editorials/[^/]+\.md", path):
+                try:
+                    editorials[pid][path] = blob.decode("utf-8")
+                except UnicodeDecodeError:
+                    fail(f"Problem {pid}: {path} must be UTF-8")
         refs_out = {}
         resource = seal_resource(statement, f"problem:{pid}:statement", state, data_dir, archive_dir)
         refs_out["statement"] = resource
@@ -578,7 +470,7 @@ def build(args: argparse.Namespace) -> None:
         contest_attachment_refs = resolve_statement_assets(contest_md_text)
         contest_attachments = {}
         for ref in contest_attachment_refs:
-            if ref.casefold() in {"contest.yml", "readme.md"}:
+            if ref.casefold() in {"contest.yml", "readme.md", "sol.md"}:
                 fail(f"Contest {cid}: contest.md cannot link private configuration or notes")
             if ref not in contest_tree:
                 fail(f"Contest {cid}: contest.md references missing attachment {ref}")
@@ -636,6 +528,8 @@ def build(args: argparse.Namespace) -> None:
                                 "manifest": manifest_resource})
         cfiles = contest_tree
         cfiles["statement.md"] = full_statement
+        # Keep solution references exclusively in the encrypted Admin file map.
+        cfiles["sol.md"] = build_solutions(cfg["title"], entries, editorials).encode("utf-8")
         letters = [x["letter"] for x in entries]
         build_sh, rebuild_py = contest_build_scripts(letters)
         cfiles["build.sh"] = build_sh
@@ -714,7 +608,7 @@ def build(args: argparse.Namespace) -> None:
             shutil.rmtree(html_site / "data")
         shutil.copytree(data_dir, html_site / "data")
     print(f"Built encrypted site data: {len(problems)} problem(s), {len(contests)} contest(s)")
-    print("No gen.sh scripts were executed.")
+    print("No gen.sh or gen_sample.sh scripts were executed.")
 
 
 if __name__ == "__main__":
