@@ -2,8 +2,9 @@
 import { computed, ref, watch, onUnmounted } from 'vue'
 import Icon from './Icon.vue'
 import Reviews from './Reviews.vue'
+import ScoreReveal from './ScoreReveal.vue'
 import Methods from './Methods.vue'
-import { averages, collectReviews, fetchIssues } from './reviews.js'
+import { collectReviews, fetchIssues } from './reviews.js'
 import { methodTitle } from './methods.js'
 import mark from './astra.svg'
 import { decryptResource, safeMarkdown, textOf, downloadBytes, contestZip } from './resources.js'
@@ -42,10 +43,7 @@ async function refreshReviews() {
   }
   finally { reviewBusy.value = false }
 }
-function rating(pid) {
-  if (!posts.value) return reviewError.value ? '评分加载失败' : '评分加载中…'
-  return averages(posts.value.filter(post => post.id === String(pid)))
-}
+const ratingsFor = pid => posts.value?.filter(post => post.id === String(pid)) ?? null
 const problem = computed(() => index.problems.find(p => String(p.id) === id.value))
 const contest = computed(() => index.contests.find(c => String(c.id) === id.value))
 const record = computed(() => admin.problems[id.value])
@@ -316,7 +314,9 @@ if (page.value === 'admin') navigate()
         <div class="meta">
           <span>{{ types[problem.type] }}</span><span>{{ problem.time_limit }} ms</span><span>{{ memory(problem.memory_limit) }}</span>
           <div class="tags"><button v-for="t in tagsOf(problem)" :key="t" @click="filterTag(t)">{{ t }}</button></div>
-          <a :href="'#/reviews/' + id">{{ rating(id) }} · 题目评价</a>
+          <ScoreReveal :key="'difficulty-' + id" kind="difficulty" :posts="ratingsFor(id)" :error="reviewError"/>
+          <ScoreReveal :key="'quality-' + id" kind="quality" :posts="ratingsFor(id)" :error="reviewError"/>
+          <a :href="'#/reviews/' + id">题目评价</a>
           <a :href="'#/methods/' + id">题目做法</a>
         </div>
         <div class="panel">
@@ -350,7 +350,11 @@ if (page.value === 'admin') navigate()
             <button class="link" @click="read(p.letter, p.resources.statement, p.resources.attachments)">{{ p.letter }}. {{ p.title }}</button>
             <span>{{ p.time_limit }} ms</span><span>{{ memory(p.memory_limit) }}</span>
             <span>{{ p.file_io ? p.file_io + '.in / ' + p.file_io + '.out' : '标准输入输出' }}</span>
-            <a v-if="p.problem_id || p.id" :href="'#/reviews/' + (p.problem_id || p.id)">{{ rating(p.problem_id || p.id) }} · 评价</a>
+            <ScoreReveal :key="'difficulty-' + (p.problem_id || p.id)" kind="difficulty"
+              :posts="ratingsFor(p.problem_id || p.id)" :error="reviewError"/>
+            <ScoreReveal :key="'quality-' + (p.problem_id || p.id)" kind="quality"
+              :posts="ratingsFor(p.problem_id || p.id)" :error="reviewError"/>
+            <a :href="'#/reviews/' + (p.problem_id || p.id)">题目评价</a>
             <a :href="'#/methods/' + p.problem_id">题目做法</a>
           </div>
           <article v-if="html" v-html="html"></article>

@@ -16,6 +16,8 @@
 
 数据源为 `Astra-Training-Center/astra-training-center.github.io` 的公开 Issues。浏览器解锁后分页读取，在本地解密，按题号和 GitHub 用户 ID 取编号最大的有效开放帖计算平均分。旧版明文评价不再计入。不发布均分快照，GitHub 限流时需稍后刷新。运行 `node --test tests/reviews.test.mjs` 检查解析与计分。
 
+题目页、比赛页和评价区的难度、质量评分分别默认隐藏，各自点击后才显示；单条评价的相应理由也随该项评分一起展开。切换题目或重新登录后恢复隐藏状态。
+
 ## 当前目录
 
 ```text

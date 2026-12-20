@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { averages, issues, reviewUrl } from './reviews.js'
+import { issues, reviewUrl } from './reviews.js'
+import ScoreReveal from './ScoreReveal.vue'
 
 const props = defineProps(['problems', 'problem', 'posts', 'busy', 'error', 'secret'])
 defineEmits(['refresh'])
@@ -49,7 +50,10 @@ async function publish() {
       <option value="">全部题目 · 最新评价</option>
       <option v-for="p in problems" :key="p.id" :value="p.id">#{{ p.id }} {{ p.title }}</option>
     </select>
-    <strong v-if="problem && posts">{{ averages(visible) }}</strong>
+    <template v-if="problem">
+      <ScoreReveal kind="difficulty" :posts="posts ? visible : null" :error="error"/>
+      <ScoreReveal kind="quality" :posts="posts ? visible : null" :error="error"/>
+    </template>
     <a v-if="problem" :href="'#/problem/' + problem.id">查看题目</a>
     <a v-if="problem" :href="'#/methods/' + problem.id">题目做法</a>
   </div>
@@ -95,10 +99,8 @@ async function publish() {
         <a :href="issues + '/' + post.number" target="_blank" rel="noreferrer">@{{ post.author }} · {{ post.date.slice(0, 10) }} · 加密原帖 ↗</a>
       </div>
       <div class="fields">
-        <div v-for="(reason, i) in post.reasons" :key="i">
-          <strong>{{ i ? '质量 ' + post.quality : '难度 ' + post.difficulty }}/10</strong>
-          <div class="reason">{{ reason }}</div>
-        </div>
+        <ScoreReveal kind="difficulty" :post="post" :reason="post.reasons[0]"/>
+        <ScoreReveal kind="quality" :post="post" :reason="post.reasons[1]"/>
       </div>
     </div>
   </template>
@@ -114,7 +116,4 @@ small, p { color:var(--muted) }
 p { margin:12px 0 }
 small { text-align:right }
 .primary { margin-top:0; width:auto }
-.reason { white-space:pre-wrap; margin-top:6px }
-strong { color:var(--accent) }
-.fields > :last-child strong { color:var(--green) }
 </style>
