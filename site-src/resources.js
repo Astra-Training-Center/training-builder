@@ -6,9 +6,9 @@ import JSZip from 'jszip'
 const DATA = new URL('data/', document.baseURI)
 const urlFor = (url) => new URL(String(url || '').replace(/^\/+/, ''), DATA).href
 const b64 = (v) => Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
-async function jsonAt(source) {
+async function jsonAt(source, options) {
   const url = typeof source === 'string' ? urlFor(source) : source
-  const r = await fetch(url)
+  const r = await fetch(url, options)
   if (!r.ok) throw Error(`HTTP ${r.status}`)
   return r.json()
 }

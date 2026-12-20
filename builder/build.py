@@ -21,7 +21,7 @@ import yaml
 from .contest import (
     build_contest_markdown, build_solutions, letter, markdown_lines, namespace_markdown_assets,
 )
-from .crypto import b64, encode_envelope, password_envelope, resource_envelope
+from .crypto import b64, decrypt_envelope, encode_envelope, password_envelope, resource_envelope
 
 ID_RE = re.compile(r"^[1-9][0-9]*$")
 TYPES = {"default", "interactive", "submit_answer", "communication"}
@@ -579,7 +579,14 @@ def build(args: argparse.Namespace) -> None:
         put(archive_dir / admin_url, raw)
         state.setdefault("manifests", {})["admin"] = {"content_sha256": admin_digest,
             "password_fingerprint": pw_hash, "url": admin_url}
-    put(data_dir / "admin.json", dump_json({"manifest": admin_url}))
+    # Verify the actual output, including reused manifests from the private archive.
+    published = json.loads(decrypt_envelope(json.loads((data_dir / admin_url).read_bytes()),
+                                            admin_password.encode(), password_wrapped=True))
+    if published.get("methods_key") != state["methods_key"] or len(base64.b64decode(state["methods_key"], validate=True)) != 32:
+        fail("Admin manifest missing the current methods key")
+    pointer = dump_json({"manifest": admin_url})
+    put(data_dir / "admin.json", pointer)  # Older clients.
+    put(data_dir / "admin-v2.json", pointer)
     # Retire superseded password envelopes from repeated local builds, too.
     active = {admin_url, *(c["manifest"] for c in public_contests)}
     for path in (data_dir / "manifests").rglob("*.enc"):

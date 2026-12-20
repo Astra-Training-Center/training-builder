@@ -4,6 +4,8 @@ The Vue/Vite client is static. The Python builder publishes public metadata at `
 
 ## Public index
 
+Clients supporting encrypted reflections load `data/admin-v2.json` with `cache: 'no-store'`. It has the same contents as `data/admin.json` for older clients. The versioned path prevents an old cached pointer from selecting a manifest without `methods_key`. The key belongs only in the encrypted admin manifest and private encrypted build state.
+
 `data/index.json` contains only Guest-approved metadata:
 
 ```json

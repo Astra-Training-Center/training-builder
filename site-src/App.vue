@@ -167,10 +167,14 @@ async function login(asAdmin) {
   busy.value = true
   loginError.value = ''
   try {
-    const pointer = asAdmin ? await jsonAt('admin.json') : contest.value
+    const pointer = asAdmin ? await jsonAt('admin-v2.json', { cache: 'no-store' }) : contest.value
     const { content, raw } = await decryptEnvelope(pointer.manifest, { password: input })
     if (token !== attempt) return
     if (asAdmin) {
+      if (!content.methods_key) {
+        loginError.value = '管理员资料尚未更新，请稍后再次点击登录。'
+        return
+      }
       admin.value = content
       cancelLogin()
       if (destination.value) location.hash = destination.value
@@ -415,13 +419,12 @@ load()
         </section>
       </template>
       <template v-else-if="page === 'methods' && (!id || problem)">
-        <Methods v-if="admin?.methods_key" :key="'methods-' + id"
+        <Methods v-if="admin" :key="'methods-' + id"
           :problems="index.problems" :problem="problem" :items="methods" :secret="admin.methods_key"
           :busy="reviewBusy" :error="reviewError" @refresh="refreshReviews"/>
-        <div v-else-if="!admin" class="panel notice"><Icon name="lock"/>输入管理员密码后可阅读和撰写题目做法。
+        <div v-else class="panel notice"><Icon name="lock"/>输入管理员密码后可阅读和撰写题目做法。
           <button @click="askAdmin()">管理员登录</button>
         </div>
-        <div v-else class="notice">管理员资料版本过旧，请刷新后重新登录。</div>
       </template>
       <Reviews v-else-if="page === 'reviews' && (!id || problem)" :key="id || 'all'"
         :problems="index.problems" :problem="problem" :posts="posts"
