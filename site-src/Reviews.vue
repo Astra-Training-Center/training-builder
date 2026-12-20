@@ -1,14 +1,21 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { averages, issues, reviewUrl } from './reviews.js'
 
-const props = defineProps(['problems', 'problem', 'posts', 'busy', 'error', 'snapshot'])
+const props = defineProps(['problems', 'problem', 'posts', 'busy', 'error', 'secret'])
 defineEmits(['refresh'])
 const difficulty = ref('')
 const quality = ref('')
 const first = ref('')
 const second = ref('')
 const notice = ref('')
+const login = ref('')
+const url = ref('')
+let revision = 0
+watch([login, difficulty, quality, first, second], () => {
+  revision++
+  url.value = notice.value = ''
+})
 function choose(event) {
   location.hash = '/reviews/' + event.target.value
 }
@@ -16,18 +23,18 @@ const titles = computed(() => new Map(props.problems.map(p => [String(p.id), p.t
 const visible = computed(() => props.problem
   ? props.posts.filter(post => post.id === String(props.problem.id)) : props.posts)
 
-function publish() {
+async function publish() {
   if (!first.value.trim() || !second.value.trim()) {
     notice.value = '请填写两项评分理由。'
     return
   }
-  if ([first.value, second.value].some(text => /^## 质量 /m.test(text.trim()))) {
-    notice.value = '请勿在理由中使用保留的「## 质量 」标题。'
-    return
+  const current = ++revision
+  try {
+    const result = await reviewUrl(props.secret, login.value, props.problem.id, difficulty.value, quality.value, first.value, second.value)
+    if (current === revision) url.value = result
+  } catch {
+    notice.value = '加密失败，请稍后重试。'
   }
-  const url = reviewUrl(props.problem.id, difficulty.value, quality.value, first.value, second.value)
-  window.open(url, '_blank', 'noopener,noreferrer')
-  notice.value = '请在 GitHub 确认创建 Issue，然后回到此页刷新评价。若没有打开新页面，请允许弹窗。'
 }
 </script>
 
@@ -43,12 +50,11 @@ function publish() {
       <option v-for="p in problems" :key="p.id" :value="p.id">#{{ p.id }} {{ p.title }}</option>
     </select>
     <strong v-if="problem && posts">{{ averages(visible) }}</strong>
-    <strong v-else-if="problem && snapshot">{{ snapshot }}（构建时）</strong>
     <a v-if="problem" :href="'#/problem/' + problem.id">查看题目</a>
     <a v-if="problem" :href="'#/methods/' + problem.id">题目做法</a>
   </div>
-  <p v-if="error" role="alert">无法获取最新评价，请稍后重试。<a :href="issues">在 GitHub 查看</a></p>
-  <form v-if="problem" class="panel" @submit.prevent="publish">
+  <p v-if="error" role="alert">无法获取最新评价，请稍后重试。</p>
+  <form v-if="problem" class="panel" autocomplete="off" @submit.prevent="publish">
     <h2>写评价</h2>
     <p>两项均为 1–10 分。每人每题只统计最新一篇有效的开放帖子。</p>
     <div class="fields">
@@ -69,8 +75,15 @@ function publish() {
         <small>{{ second.length }}/300</small>
       </label>
     </div>
-    <p>将以你的 GitHub 账号公开发帖。请勿透露未公开的题面、解法或密码，保留自动生成的标题和分数格式。</p>
-    <button class="primary">前往 GitHub 确认发布 ↗</button>
+    <label>发帖用的 GitHub 用户名
+      <input v-model.trim="login" required maxlength="39" pattern="[a-zA-Z0-9\-]+" placeholder="填写 @ 后的账号名，填错将无法读取">
+    </label>
+    <p>题号、评分和理由在本地加密。GitHub 公开显示账号、时间和密文，请勿添加明文或公开评论。</p>
+    <button v-if="!url" class="primary">加密评价</button>
+    <template v-else>
+      <a class="btn primary" :href="url" target="_blank" rel="noreferrer">前往 GitHub 确认发布 ↗</a>
+      <p>请用 @{{ login }} 保留标题和密文创建 Issue，返回后刷新评价。</p>
+    </template>
     <p v-if="notice" role="status">{{ notice }}</p>
   </form>
   <p v-else>选择一道题查看平均分或写评价。评分满分为 10 分。</p>
@@ -79,7 +92,7 @@ function publish() {
     <div v-for="post in visible" :key="post.number" class="panel">
       <div class="title">
         <a :href="'#/reviews/' + post.id">#{{ post.id }} {{ titles.get(post.id) }}</a>
-        <a :href="issues + '/' + post.number" target="_blank" rel="noreferrer">@{{ post.author }} · {{ post.date.slice(0, 10) }} · 原帖与回复 ↗</a>
+        <a :href="issues + '/' + post.number" target="_blank" rel="noreferrer">@{{ post.author }} · {{ post.date.slice(0, 10) }} · 加密原帖 ↗</a>
       </div>
       <div class="fields">
         <div v-for="(reason, i) in post.reasons" :key="i">

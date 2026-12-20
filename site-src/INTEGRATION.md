@@ -1,24 +1,12 @@
 # Front-end / builder integration contract
 
-The Vue/Vite client is static. The Python builder publishes public metadata at `data/index.json`, a pointer at `data/admin.json`, and password-wrapped encrypted manifests/resources. Do not add passwords, answer keys, private filenames or plaintext resources to the public index or site source. The deployment workflow uses `--public-tags` so visitors can filter by tag. All titles and tags must be safe to publish. Opening a problem from the catalog requires Admin authorization even after a contest unlock.
+The static Vue/Vite client mounts the site only after decrypting the administrator manifest. Do not publish `data/index.json`, `data/scores.json`, contest password envelopes, passwords, private filenames or plaintext resources.
 
-## Public index
+## Admin pointer
 
 Clients supporting encrypted reflections load `data/admin-v2.json` with `cache: 'no-store'`. It has the same contents as `data/admin.json` for older clients. The versioned path prevents an old cached pointer from selecting a manifest without `methods_key`. The key belongs only in the encrypted admin manifest and private encrypted build state.
 
-`data/index.json` contains only Guest-approved metadata:
-
-```json
-{
-  "version": 1,
-  "site_title": "Training Archive",
-  "public_tags": false,
-  "contests": [{"id": 1, "title": "Contest title", "problem_count": 2, "problems": [{"letter":"A","id":12,"title":"Sequence"}], "manifest":"manifests/contests/1-<hash>.enc"}],
-  "problems": [{"id":12,"title":"Sequence","type":"default","time_limit":1000,"memory_limit":262144}]
-}
-```
-
-When called with `--public-tags`, problem records also contain `tags: string[]`. Otherwise, tags are not present in the public index and the encrypted Admin manifest's `tag_list`/per-problem config supplies them after Admin unlock. IDs are unpadded positive integers. `data/admin.json` is deliberately only `{"manifest":"manifests/admin-<hash>.enc"}`. All manifest/resource URLs in manifests are relative to `data/`.
+Both pointers contain only `{"manifest":"manifests/admin-<hash>.enc"}`. The decrypted manifest supplies the entire catalog. Only authenticated encrypted review and reflection entries are displayed. GitHub issue metadata remains public.
 
 ## Password envelope and resources
 
@@ -38,4 +26,4 @@ Contest reading manifests are pinned in encrypted builder state on first build. 
 
 ## Rendering/session rules
 
-Markdown is rendered with `marked`, then sanitized by DOMPurify with explicit safe-tag/attribute allowlists; arbitrary HTML and inline style are disabled. Resource URLs are relative to `data/`. Decrypted text and Admin access stay in page memory. Only the derived contest envelope key is cached in sessionStorage, scoped to the site path and versioned manifest URL. On reload, the current manifest must authenticate and match the contest ID before the lock disappears. Locking one contest clears its session and key. Admin logout clears all sessions and cached keys in this tab. Passwords are never stored. A user who already saw/downloaded plaintext may retain it; static hosting cannot revoke it.
+Markdown is rendered with `marked`, then sanitized by DOMPurify. Resource URLs are relative to `data/`. Admin access stays in page memory. Locking unmounts the protected site. No contest credentials are restored. Previously downloaded material cannot be revoked.

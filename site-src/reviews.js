@@ -1,32 +1,27 @@
+import { readEntries, sealEntry } from './methods.js'
+
 const repo = 'Astra-Training-Center/astra-training-center.github.io'
 export const issues = `https://github.com/${repo}/issues`
 
-export function reviewUrl(id, difficulty, quality, whyDifficulty, whyQuality) {
-  const title = `题目评价 · P${id}`
-  const body = `## 难度 ${difficulty}/10\n${whyDifficulty.trim()}\n\n## 质量 ${quality}/10\n${whyQuality.trim()}`
+const title = 'Astra · 加密评价 v1'
+const prefix = 'astra-review-v1:'
+export async function reviewUrl(secret, login, id, difficulty, quality, whyDifficulty, whyQuality) {
+  const body = await sealEntry(secret, login, {
+    id: String(id), difficulty, quality, reasons: [whyDifficulty.trim(), whyQuality.trim()]
+  }, prefix)
   return `${issues}/new?${new URLSearchParams({ title, body })}`
 }
 
-export function collectReviews(items, problems) {
-  const known = new Set(problems.map(p => String(p.id)))
+export async function collectReviews(secret, items, problems) {
+  const entries = await readEntries(secret, items, problems, title, prefix, entry =>
+    [entry.difficulty, entry.quality].every(n => Number.isInteger(n) && n >= 1 && n <= 10) &&
+    Array.isArray(entry.reasons) && entry.reasons.length === 2 &&
+    entry.reasons.every(s => typeof s === 'string' && s.trim() && s.length <= 300))
   const latest = new Map()
-  for (const item of items) {
-    if (item.pull_request || item.state !== 'open' || item.user?.type !== 'User') continue
-    const id = /^题目评价 · P([1-9]\d*)$/.exec(item.title)?.[1]
-    if (!known.has(id)) continue
-    const match = /^## 难度 (10|[1-9])\/10\n([\s\S]+?)\n## 质量 (10|[1-9])\/10\n([\s\S]+)$/.exec(
-      item.body?.replaceAll('\r\n', '\n').trim() || ''
-    )
-    if (!match) continue
-    const [, difficulty, first, quality, second] = match
-    const reasons = [first.trim(), second.trim()]
-    if (reasons.some(text => !text || text.length > 300 || /^## 质量 /m.test(text))) continue
-    const key = `${id}:${item.user.id}`
-    if (latest.get(key)?.number > item.number) continue
-    latest.set(key, {
-      id, difficulty: Number(difficulty), quality: Number(quality), reasons,
-      author: item.user.login, number: item.number, date: item.created_at
-    })
+  for (const { entry, authorId, author, number, date } of entries) {
+    const key = `${entry.id}:${authorId}`
+    if (latest.get(key)?.number > number) continue
+    latest.set(key, { ...entry, author, number, date })
   }
   return [...latest.values()].sort((a, b) => b.number - a.number)
 }
@@ -37,11 +32,11 @@ export function averages(posts) {
   return `难度 ${mean('difficulty')} · 质量 ${mean('quality')} · ${posts.length} 人`
 }
 
-export async function fetchIssues(headers = {}) {
+export async function fetchIssues(signal) {
   const items = []
   for (let page = 1; ; page++) {
     const response = await fetch(`https://api.github.com/repos/${repo}/issues?state=open&per_page=100&page=${page}`, {
-      headers, referrerPolicy: 'no-referrer', cache: 'no-cache', signal: AbortSignal.timeout(15000)
+      referrerPolicy: 'no-referrer', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)])
     })
     if (!response.ok) throw new Error(`GitHub ${response.status}`)
     items.push(...await response.json())

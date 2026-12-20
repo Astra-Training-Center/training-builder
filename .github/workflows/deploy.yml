@@ -101,26 +101,21 @@ jobs:
             args+=(--refresh-contest "$REFRESH_CONTEST")
           fi
           test ! -e site-src/dist/data
-          python -m builder.build --public-tags --bank problem-bank --site site-src/dist \
+          python -m builder.build --bank problem-bank --site site-src/dist \
             --state problem-bank/.training-state/state.enc "${args[@]}"
           test -f site-src/dist/index.html
-          test -f site-src/dist/data/index.json
+          test ! -e site-src/dist/data/index.json
+          test ! -e site-src/dist/data/scores.json
           test -f site-src/dist/data/admin.json
           cmp site-src/dist/data/admin.json site-src/dist/data/admin-v2.json
           if find site-src/dist -type l -print -quit | grep -q . || \
-              find site-src/dist/data -type f ! -path 'site-src/dist/data/index.json' \
+              find site-src/dist/data -type f \
                 ! -path 'site-src/dist/data/admin-v2.json' \
                ! -path 'site-src/dist/data/admin.json' ! -path 'site-src/dist/data/resources/*/*.enc' \
-               ! -path 'site-src/dist/data/manifests/*.enc' -print -quit | grep -q .; then
+                ! -path 'site-src/dist/data/manifests/admin-*.enc' -print -quit | grep -q .; then
             echo "::error::Unexpected publish files"
             exit 1
           fi
-      - name: Snapshot public review averages
-        working-directory: site-src
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node snapshot.mjs
       - name: Create Pages repository token
         id: pages-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3

@@ -158,7 +158,7 @@ class BuilderTests(unittest.TestCase):
         folder.mkdir()
         (folder / "solution.md").write_text("# 方法一\n## 思路\nprivate solution", encoding="utf-8")
         site = self.root / "site"
-        args = Namespace(bank=self.bank, site=site, state=self.root / "state.enc", secrets=None,
+        args = Namespace(bank=self.bank, site=site, state=self.root / "state.enc", secrets=None, legacy_export=True,
                          public_tags=True, encrypted_archive=None, refresh_contest=[], html_site=None)
         with patch.dict(os.environ, BUILD_STATE_KEY=base64.b64encode(os.urandom(32)).decode(), ADMIN_PASSWORD="admin"):
             build(args)
@@ -253,7 +253,7 @@ class BuilderTests(unittest.TestCase):
         archive = bank / ".training-state"
         archive.mkdir()
         (archive / "unexpected.txt").write_text("private", encoding="utf-8")
-        args = Namespace(bank=bank, site=site, state=archive / "state.enc", secrets=secrets_file,
+        args = Namespace(bank=bank, site=site, state=archive / "state.enc", secrets=secrets_file, legacy_export=True,
                          public_tags=False, encrypted_archive=None, refresh_contest=[], html_site=None)
         key = base64.b64encode(os.urandom(32)).decode("ascii")
         with patch.dict(os.environ, BUILD_STATE_KEY=key, ADMIN_PASSWORD=""):
@@ -326,6 +326,13 @@ class BuilderTests(unittest.TestCase):
             args.refresh_contest = ["1"]
             build(args)
             self.assertNotEqual(json.loads((data / "index.json").read_bytes())["contests"][0]["manifest"], new_url)
+            args.legacy_export = False
+            (data / "scores.json").write_text("{}")
+            build(args)
+            self.assertFalse((data / "index.json").exists())
+            self.assertFalse((data / "scores.json").exists())
+            self.assertFalse(list((data / "manifests/contests").glob("*.enc")))
+            self.assertTrue((data / "admin-v2.json").is_file())
 
     def test_contest_config_cannot_be_a_reading_attachment(self):
         self.config.with_name("contest.md").write_text("[config](./contest.yml)", encoding="utf-8")

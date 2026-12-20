@@ -13,34 +13,41 @@ const encoder = new TextEncoder()
 function key(secret) {
   return crypto.subtle.importKey('raw', bytes(secret), 'AES-GCM', false, ['encrypt', 'decrypt'])
 }
-function params(iv, login) {
+function params(iv, login, prefix) {
   return { name: 'AES-GCM', iv, additionalData: encoder.encode(prefix + login.toLowerCase()) }
 }
-export async function sealMethod(secret, login, entry) {
+export async function sealEntry(secret, login, entry, prefix) {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const body = encoder.encode(JSON.stringify(entry))
-  const cipher = await crypto.subtle.encrypt(params(iv, login), await key(secret), body)
+  const cipher = await crypto.subtle.encrypt(params(iv, login, prefix), await key(secret), body)
   return prefix + btoa(String.fromCharCode(...iv, ...new Uint8Array(cipher)))
 }
 
-export async function readMethods(secret, items, problems) {
+export function sealMethod(secret, login, entry) {
+  return sealEntry(secret, login, entry, prefix)
+}
+export function readMethods(secret, items, problems) {
+  return readEntries(secret, items, problems, methodTitle, prefix, entry =>
+    sources.includes(entry.source) &&
+    fields.every(([k]) => typeof entry[k] === 'string' && entry[k].length <= 2000) &&
+    entry.reflection.trim())
+}
+export async function readEntries(secret, items, problems, title, prefix, valid) {
   const shared = await key(secret)
   const ids = new Set(problems.map(p => String(p.id)))
   const results = []
   const seen = new Set()
   for (const item of items) {
-    if (item.title !== methodTitle || item.state !== 'open' || item.pull_request || item.user?.type !== 'User') continue
+    if (item.title !== title || item.state !== 'open' || item.pull_request || item.user?.type !== 'User') continue
     const text = item.body?.trim()
     if (!text?.startsWith(prefix) || text.length > 60000 || seen.has(text)) continue
     try {
       const raw = bytes(text.slice(prefix.length))
-      const plain = await crypto.subtle.decrypt(params(raw.slice(0, 12), item.user.login), shared, raw.slice(12))
+      const plain = await crypto.subtle.decrypt(params(raw.slice(0, 12), item.user.login, prefix), shared, raw.slice(12))
       const entry = JSON.parse(new TextDecoder().decode(plain))
-      if (!ids.has(entry.id) || !sources.includes(entry.source) ||
-          !fields.every(([k]) => typeof entry[k] === 'string' && entry[k].length <= 2000) ||
-          !entry.reflection.trim()) continue
+      if (!ids.has(entry.id) || !valid(entry)) continue
       seen.add(text)
-      results.push({ entry, author: item.user.login, number: item.number, date: item.created_at })
+      results.push({ entry, author: item.user.login, authorId: item.user.id, number: item.number, date: item.created_at })
     } catch { /* Ignore unrelated, malformed or unauthenticated public issues. */ }
   }
   return results

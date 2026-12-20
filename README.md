@@ -10,13 +10,11 @@
 
 「导出方法论候选」下载当前筛选范围内获授权的 JSON，含原帖编号，省略用户名。文件含明文，仅供内部复核；核对授权、删去个人信息、复核证据后再按方法论库流程整理。来源为作者自述，不能直接视为独立发现或已验证结论。
 
-## 题目评价
+## 题目评价（管理员）
 
-自动部署时通过工作流自带的只读令牌生成可选的 `data/scores.json`，仅保存公开题号对应的两项均分和人数。当实时 API 不可用时显示构建时的统计，帖子正文及作者不写入站点。生成失败不阻塞部署。
+`#/reviews` 展示最新评价，`#/reviews/1` 对应 1 号题。登录后填写 GitHub 用户名、难度、质量（1–10 整数）和两项理由（各 1–300 字符）。题号、评分和理由一起加密，使用与做法区不同的标题和认证前缀。使用填写的账号在 GitHub 确认发帖，保留密文，回站刷新。账号、时间、密文和评论公开，禁止添加明文。
 
-`#/reviews` 展示最新评价，`#/reviews/1` 对应 1 号题。每次分别填写难度、质量（1–10 整数）和两项理由（各 1–300 字符）。点击确认后，浏览器会把题号、分数、理由通过 URL 交给 GitHub，可能留在浏览历史。登录 GitHub 并创建 Issue 后，回到评价区刷新。**帖子和回复完全公开，禁止填写受保护内容。** 作者可编辑原帖，维护者可关闭违规帖。关闭后若有更早的有效开放帖，该帖会重新参与统计。
-
-数据源为 `Astra-Training-Center/astra-training-center.github.io` 的公开 Issues，必须保持启用。浏览器匿名分页读取，受 GitHub API 限流和缓存影响。按题号和 GitHub 用户 ID 取编号最大的有效开放帖，对两项分别取算术平均。保留标题 `题目评价 · P1` 和正文 `## 难度 7/10`、`## 质量 8/10` 两个标题及下方理由。站内按纯文本展示。无需配置令牌。运行 `node --test tests/reviews.test.mjs` 检查解析与计分。
+数据源为 `Astra-Training-Center/astra-training-center.github.io` 的公开 Issues。浏览器解锁后分页读取，在本地解密，按题号和 GitHub 用户 ID 取编号最大的有效开放帖计算平均分。旧版明文评价不再计入。不发布均分快照，GitHub 限流时需稍后刷新。运行 `node --test tests/reviews.test.mjs` 检查解析与计分。
 
 ## 当前目录
 
@@ -48,13 +46,13 @@ cd ..
 ```powershell
 $env:BUILD_STATE_KEY = python -c "import secrets,base64; print(base64.b64encode(secrets.token_bytes(32)).decode())"
 $env:ADMIN_PASSWORD = python -c "import secrets; print(secrets.token_urlsafe(24))"
-python -m builder.build --public-tags --bank problem-bank --site site-src/public --state .training-cache/state.enc --encrypted-archive .training-cache/blobs
+python -m builder.build --bank problem-bank --site site-src/public --state .training-cache/state.enc --encrypted-archive .training-cache/blobs
 npm --prefix site-src run dev
 ```
 
 如需固定本地管理员密码，可在未设置 `ADMIN_PASSWORD` 时使用已被忽略的 `secrets.json`，格式为 `{"admin_password":"替换为本地高熵密码"}`。比赛密码只从私库的 `contest.yml` 读取。生成静态站点可执行 `npm --prefix site-src run build`，输出位于 `site-src/dist`。
 
-网站构建器**不会执行 `gen.sh` 或 `gen_sample.sh`**。管理员授权和解密后的题面只存在页面内存中。用比赛密码解锁后，当前标签页的 `sessionStorage` 会暂存本场清单的派生密钥，刷新时重新验证。比赛清单变更后需重新解锁。前端不保存明文密码。使用共享设备时请点击“锁定本场”清除对应密钥，或点击“锁定管理员”清除当前标签页的全部授权。任何已经授权展示的题面仍可被复制或截图。
+网站构建器**不会执行 `gen.sh` 或 `gen_sample.sh`**。所有页面均需管理员密码。授权只存在页面内存中，刷新或点击“锁定管理员”后需重新登录。历史公开数据、旧密钥和已下载的资料无法收回。
 
 ## 目录约定
 
@@ -109,7 +107,7 @@ statement 的 Markdown 图片可使用相对路径，但构建器仅加密并授
 
 题目资源包保留普通小文件（包括小型 `.zip`/静态附件），拒绝符号链接、路径穿越以及单文件大于 64 MiB 的资源；忽略 VCS/依赖/显式构建目录、可执行文件/目标文件、`.ans`、常见凭据文件。生成数据建议放 `data/`/`testdata/` 并通过题库 `.gitignore` 排除。不要把真实凭据或生成数据纳入版本控制。
 
-站点工作流与上述预览命令启用 `--public-tags`。访客可检索题号、题名、类型、时间和空间限制、标签。题库详情需要管理员密码。比赛密码只解锁该比赛的阅读快照。单独使用构建器并省略该参数可隐藏标签。
+题目、标签和比赛目录从管理员清单读取。比赛密码仅用于私有历史快照，站点不再发布比赛密码清单。
 
 ## 测试
 
@@ -119,7 +117,7 @@ python -m compileall -q builder
 cd site-src && npm ci && npm run build
 ```
 
-检查加密输出：发布目录只应包含公开索引、权限指针、密文及静态前端；不能复制私库目录。CI 有基础明文文件名检查，部署前仍需人工审阅所有发布文件。
+检查加密输出：发布目录只应包含管理员权限指针、密文及静态前端；不能复制私库目录。CI 有基础明文文件名检查，部署前仍需人工审阅所有发布文件。
 
 ## GitHub Actions 和首次发布
 

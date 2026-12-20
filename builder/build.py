@@ -559,7 +559,13 @@ def build(args: argparse.Namespace) -> None:
 
     index = {"version": 1, "site_title": "Training Archive", "problems": public_problems,
              "contests": public_contests, "public_tags": bool(args.public_tags)}
-    put(data_dir / "index.json", dump_json(index))
+    # Only isolated compatibility tests exercise the former guest export.
+    legacy_export = getattr(args, "legacy_export", False)
+    if legacy_export:
+        put(data_dir / "index.json", dump_json(index))
+    else:
+        (data_dir / "index.json").unlink(missing_ok=True)
+        (data_dir / "scores.json").unlink(missing_ok=True)
     admin_manifest = {"version": 1, "problems": admin_problem_meta, "contests": contest_admin_meta,
                       "methods_key": state.setdefault("methods_key", b64(os.urandom(32))),
                       "tag_list": sorted({tag for p in problems.values() for tag in p["tags"]})}
@@ -588,7 +594,9 @@ def build(args: argparse.Namespace) -> None:
     put(data_dir / "admin.json", pointer)  # Older clients.
     put(data_dir / "admin-v2.json", pointer)
     # Retire superseded password envelopes from repeated local builds, too.
-    active = {admin_url, *(c["manifest"] for c in public_contests)}
+    active = {admin_url}
+    if legacy_export:
+        active.update(c["manifest"] for c in public_contests)
     for path in (data_dir / "manifests").rglob("*.enc"):
         rel = path.relative_to(data_dir).as_posix()
         if rel not in active and re.fullmatch(r"manifests/(?:admin|contests/[1-9][0-9]*)-[0-9a-f]{16}\.enc", rel):
