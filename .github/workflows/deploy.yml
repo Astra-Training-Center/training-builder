@@ -64,6 +64,7 @@ jobs:
           cache-dependency-path: site-src/package-lock.json
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+      - run: node --test tests/reviews.test.mjs
       # Finish npm scripts before checking out any private files.
       - run: npm ci && npm run build
         working-directory: site-src
@@ -112,6 +113,12 @@ jobs:
             echo "::error::Unexpected publish files"
             exit 1
           fi
+      - name: Snapshot public review averages
+        working-directory: site-src
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node snapshot.mjs
       - name: Create Pages repository token
         id: pages-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
